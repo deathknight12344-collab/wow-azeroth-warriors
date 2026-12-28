@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0a0c12">
 <link rel="manifest" href="manifest.json">
-<title>魔獸經典團本：艾澤拉斯無雙 v2.0</title>
+<title>魔獸經典團本：艾澤拉斯無雙 v2.1</title>
 <link rel="stylesheet" href="css/style.css">
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
 <script>window.addEventListener("load",function(){if(typeof window.Peer==="undefined"){var _ps=document.createElement("script");_ps.src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js";document.head.appendChild(_ps);}});</script>
@@ -17,14 +17,13 @@
 <div id="app">
   <canvas id="gameCanvas" width="1280" height="720"></canvas>
 </div>
-<div id="buildWatermark">BUILD v2.0</div>
-<div id="portraitNotice">建議橫持手機／平板享受最佳 2.5D 街機無雙體驗</div>
+<div id="buildWatermark">BUILD v2.1</div>
 <div id="toastMsg"></div>
 
-<!-- v2.0 TIER 0 ASSET LOADING OVERLAY -->
+<!-- v2.1 TIER 0 ASSET LOADING OVERLAY -->
 <div id="assetLoadingScreen" class="screen-overlay active">
   <div class="loading-box">
-    <div class="loading-title">⚔️ 艾澤拉斯無雙 v2.0</div>
+    <div class="loading-title">⚔️ 艾澤拉斯無雙 v2.1</div>
     <div id="loadingStatusText">正在載入艾澤拉斯核心素材…</div>
     <div class="loading-bar-track"><div id="loadingBarFill"></div></div>
     <div id="loadingDetailText">準備連線至遠端共用素材庫 (v2.0.0)</div>
@@ -34,16 +33,19 @@
 <!-- LOBBY OVERLAY -->
 <div id="lobbyScreen" class="screen-overlay active">
   <div class="lobby-header">
-    <div>
-      <div class="game-title">⚔️ 魔獸經典團本：艾澤拉斯無雙 v2.0</div>
-      <div class="game-sub">7200px 8 波史詩長廊 × 8 首真實交響配樂 × LINE 一鍵直連入房 × PWA 橫屏支援 × 四段冷卻武技</div>
+    <div class="lobby-title-block">
+      <div class="game-title">⚔️ 魔獸經典團本：艾澤拉斯無雙 v2.1</div>
+      <div class="game-sub">RPG 刷寶紙娃娃 × 3D 立體地形障礙 × 7200px 8 波史詩長廊 × 8 首真實交響配樂 × 雙人連線</div>
+      <div id="portraitNotice">建議橫持手機／平板享受最佳 2.5D 街機無雙體驗</div>
     </div>
     <div class="header-right">
       <div class="honor-pill">🏅 軍功：<span id="lobbyHonor">0</span>｜🏆 最高連擊：<span id="lobbyBestCombo">0</span></div>
-      <button id="btnFullscreenLobby" class="btn btn-sm" title="全螢幕＋橫屏鎖定">⛶ 全螢幕</button>
-      <button id="btnShareGuide" class="btn btn-sm" title="如何用 LINE 分享給朋友玩">📤 分享教學</button>
-      <button id="btnBgmNextLobby" class="btn btn-sm">🎵 切歌</button>
-      <button id="btnMuteLobby" class="btn btn-sm">🔊 音效開</button>
+      <div class="header-actions-grid">
+        <button id="btnFullscreenLobby" class="btn btn-sm" title="全螢幕＋橫屏鎖定">⛶ 全螢幕</button>
+        <button id="btnShareGuide" class="btn btn-sm" title="如何用 LINE 分享給朋友玩">📤 分享教學</button>
+        <button id="btnBgmNextLobby" class="btn btn-sm">🎵 切歌</button>
+        <button id="btnMuteLobby" class="btn btn-sm">🔊 音效開</button>
+      </div>
     </div>
   </div>
   <div id="resumeBanner">
@@ -55,9 +57,10 @@
   </div>
 
   <div class="tab-bar">
-    <button class="tab-btn active" data-tab="heroes">① 主戰英雄＋援護搭檔＆飾品</button>
-    <button class="tab-btn" data-tab="stages">② 20 關長廊團本／無盡／Boss Rush</button>
-    <button class="tab-btn" data-tab="coop">③ 👥 雙人連線合作 (3.5×)</button>
+    <button class="tab-btn active" data-tab="heroes">① 主戰英雄＋援護＆飾品</button>
+    <button class="tab-btn" data-tab="gear">🎒 裝備／紙娃娃</button>
+    <button class="tab-btn" data-tab="stages">② 20 關長廊／無盡／Rush</button>
+    <button class="tab-btn" data-tab="coop">③ 👥 雙人連線 (3.5×)</button>
     <button class="tab-btn" data-tab="talents">④ 軍功永久天賦</button>
   </div>
 
@@ -72,6 +75,29 @@
     <div id="heroGrid" class="hero-grid"></div>
     <div id="heroDetailBar" class="hero-detail-bar"></div>
     <div id="trinketBar" class="hero-detail-bar"></div>
+  </div>
+
+  <div id="tab-gear" class="tab-panel">
+    <div class="gear-toolbar">
+      <div id="gearHeroRpgBar" class="gear-rpg-bar"></div>
+      <div class="gear-toolbar-right">
+        <span class="gear-res-pill">💎 強化石：<b id="gearStonesCount">0</b></span>
+        <span class="gear-res-pill">🏅 軍功：<b id="gearHonorCount">0</b></span>
+        <button id="btnAutoEquip" class="btn btn-sm btn-primary">⚡ 一鍵裝備最強</button>
+        <button id="btnSalvageLow" class="btn btn-sm">♻️ 一鍵分解藍白綠裝</button>
+      </div>
+    </div>
+    <div class="paperdoll-layout">
+      <div id="paperdollLeft" class="paperdoll-col"></div>
+      <div id="paperdollCenter" class="paperdoll-center"></div>
+      <div id="paperdollRight" class="paperdoll-col"></div>
+    </div>
+    <div id="gearInspector" class="gear-inspector"></div>
+    <div class="gear-bag-header">
+      <span>🎒 永久裝備背包（點擊裝備檢視／穿戴／強化／分解）</span>
+      <span id="gearBagCount" style="color:var(--muted);font-size:11px;">0/60</span>
+    </div>
+    <div id="gearBagGrid" class="gear-bag-grid"></div>
   </div>
 
   <div id="tab-stages" class="tab-panel">
@@ -247,6 +273,8 @@
     <div id="prepLoadoutBadge" class="status-pill">🎒 整備強化生效中</div>
   </div>
 
+  <div id="questTrackerPanel" class="quest-tracker"></div>
+
   <div id="goArrow">GO! ➔</div>
 </div>
 
@@ -356,6 +384,7 @@
   <div class="modal-box" style="width:min(500px, 92vw);">
     <div class="modal-title">⏸ 戰鬥暫停・DPS 統計與驗收捷徑</div>
     <div id="pauseDpsBox" style="font-size:12px;background:rgba(255,255,255,0.06);padding:8px 10px;border-radius:8px;color:var(--gold);text-align:center;"></div>
+    <div id="pauseQuestBox" class="pause-quest-box"></div>
     <div style="font-size:11px;color:var(--muted);text-align:center;">鍵盤：WASD移動｜J 普攻(長按蓄力)｜K 戰技｜H 彈反｜L/空白 閃避｜U 無雙｜I 援護｜Q 姿態｜T 戰吼</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
       <button id="btnResume" class="btn btn-primary">▶ 繼續戰鬥</button>
@@ -401,5 +430,12 @@
 <script src="js/net.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/ui.js"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function() {
+    navigator.serviceWorker.register('./sw.js').catch(function() {});
+  });
+}
+</script>
 </body>
 </html>

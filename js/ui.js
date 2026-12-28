@@ -48,7 +48,10 @@ function confirmRogueAndAdvance() {
     picked.apply(G.buffs);
     if (G.player) {
       const p = G.player;
-      const newMaxHp = Math.round(p.def.hp * (1 + saveData.talents.t_hp * 0.10 + (p.synergy ? p.synergy.hpBonus : 0)) * G.buffs.hpMul);
+      const gb = p.gearBonuses || computeEquippedBonuses();
+      const rpg = p.rpgInfo || getHeroRpgInfo(p.def.id);
+      const mLv = getHeroMasteryLv(p.def.id);
+      const newMaxHp = Math.round((p.def.hp + rpg.hpAdd + gb.hp) * (1 + saveData.talents.t_hp * 0.10 + (mLv - 1) * 0.03 + (p.synergy ? p.synergy.hpBonus : 0) + (gb.hpPct || 0)) * G.buffs.hpMul);
       if (newMaxHp > p.maxHp) {
         p.hp += (newMaxHp - p.maxHp);
         p.maxHp = newMaxHp;
@@ -447,6 +450,11 @@ function updateHudDom(force) {
   if (!G.player) return;
 
   const p = G.player;
+  const hNm = document.getElementById('hudHeroName');
+  if (hNm) {
+    const rLv = p.rpgInfo ? p.rpgInfo.lv : getHeroRpgInfo(p.def.id).lv;
+    hNm.textContent = `${p.def.name} Lv.${rLv}`;
+  }
   const hpText = document.getElementById('hudHpText');
   if (hpText) hpText.textContent = `${Math.ceil(p.hp)}/${p.maxHp}`;
   const bHp = document.getElementById('barHp');
@@ -506,7 +514,18 @@ function updateHudDom(force) {
   const qb = document.getElementById('questBadge');
   if (qb && G.runQuest) {
     qb.classList.add('active');
-    qb.textContent = G.runQuestDone ? `✅ 懸賞完成：${G.runQuest.label}` : `📜 ${G.runQuest.label} (${G.runQuest.prog()})`;
+    const doneCnt = Array.isArray(G.battleQuests) ? G.battleQuests.filter(q => q.done).length : (G.runQuestDone ? 1 : 0);
+    const totalCnt = Array.isArray(G.battleQuests) && G.battleQuests.length ? G.battleQuests.length : 1;
+    qb.textContent = G.runQuestDone ? `✅ 懸賞全部達成 (${doneCnt}/${totalCnt})` : `📜 懸賞進度 ${doneCnt}/${totalCnt}`;
+  }
+  const qtPanel = document.getElementById('questTrackerPanel');
+  if (qtPanel) {
+    const hasQ = Array.isArray(G.battleQuests) && G.battleQuests.length > 0;
+    qtPanel.classList.toggle('active', hasQ);
+    if (hasQ) {
+      qtPanel.innerHTML = `<div class="quest-tracker-title">📜 冒險者懸賞（獎勵史詩／傳說箱）</div>` +
+        G.battleQuests.map(q => `<div class="quest-item${q.done ? ' done' : ''}"><span>${q.done ? '✅' : '☐'} ${q.label}</span><span>${q.done ? '完成' : q.prog()}</span></div>`).join('');
+    }
   }
   const bnb = document.getElementById('bannerBadge');
   if (bnb) bnb.classList.toggle('active', G.banners.some(bn => Math.hypot(p.x - bn.x, p.y - bn.y) < 165));
@@ -561,6 +580,242 @@ function updateHudDom(force) {
   if (go) go.classList.toggle('active', !G.waveLocked && !G.bossSpawned && G.state === 'playing' && G.mode === 'campaign');
 }
 
+// ================= v2.1 RPG 6 格紙娃娃、鐵匠鋪強化與背包介面 =================
+let selectedGearUid = null;
+
+function renderGearTab() {
+  const curH = HEROES.find(h => h.id === saveData.selectedHero) || HEROES[0];
+  const rpg = getHeroRpgInfo(curH.id);
+  const bonuses = computeEquippedBonuses();
+
+  const stonesEl = document.getElementById('gearStonesCount');
+  if (stonesEl) stonesEl.textContent = saveData.enhanceStones || 0;
+  const honorEl = document.getElementById('gearHonorCount');
+  if (honorEl) honorEl.textContent = saveData.honor || 0;
+  const bagCntEl = document.getElementById('gearBagCount');
+  if (bagCntEl) bagCntEl.textContent = `${(saveData.bag || []).length}/${typeof BAG_MAX_SIZE !== 'undefined' ? BAG_MAX_SIZE : 60}`;
+
+  const rpgBar = document.getElementById('gearHeroRpgBar');
+  if (rpgBar) {
+    const pct = rpg.nextExp > 0 ? Math.min(100, Math.round((rpg.exp / rpg.nextExp) * 100)) : 100;
+    rpgBar.innerHTML = `
+      <div class="gear-rpg-row">
+        <span style="color:${curH.color};">${curH.name}・Lv.${rpg.lv}/60</span>
+        <span style="font-size:11px;color:var(--text);">等級加成 +${rpg.hpAdd} HP / +${rpg.atkAdd} ATK</span>
+        <span style="font-size:10px;color:var(--muted);">${rpg.nextExp > 0 ? `${rpg.exp}/${rpg.nextExp} EXP` : 'MAX'}</span>
+      </div>
+      <div class="rpg-exp-track"><div class="rpg-exp-fill" style="width:${pct}%;"></div></div>
+    `;
+  }
+
+  const formatStatShort = (item) => {
+    const s = getGearEffectiveStats(item);
+    const parts = [];
+    if (s.atk) parts.push(`ATK+${s.atk}`);
+    if (s.hp) parts.push(`HP+${s.hp}`);
+    if (s.crit) parts.push(`暴擊+${Math.round(s.crit * 100)}%`);
+    if (s.spd) parts.push(`速+${s.spd}`);
+    if (s.critDmg) parts.push(`暴傷+${Math.round(s.critDmg * 100)}%`);
+    return parts.join(' ');
+  };
+
+  const renderSlotCol = (containerId, side) => {
+    const wrap = document.getElementById(containerId);
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    GEAR_SLOTS.filter(s => s.side === side).forEach(s => {
+      const item = saveData.equipped && saveData.equipped[s.id];
+      const card = document.createElement('div');
+      card.className = 'gear-slot-card' + (item && selectedGearUid === item.uid ? ' selected' : '');
+      if (item) {
+        const rMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
+        card.style.borderColor = rMeta.color;
+        const setTag = item.setId && GEAR_SETS[item.setId] ? ` [${GEAR_SETS[item.setId].name.slice(0, 2)}]` : '';
+        card.innerHTML = `
+          <div class="gear-slot-label"><span>${s.icon} ${s.name}</span><span style="color:${rMeta.color};">${rMeta.name}</span></div>
+          <div class="gear-slot-name" style="color:${rMeta.color};">${item.name}${item.enhance ? ` +${item.enhance}` : ''}${setTag}</div>
+          <div class="gear-slot-stat">${formatStatShort(item)}</div>
+        `;
+        card.addEventListener('click', () => {
+          selectedGearUid = item.uid;
+          renderGearTab();
+        });
+      } else {
+        card.innerHTML = `
+          <div class="gear-slot-label"><span>${s.icon} ${s.name}</span><span>空槽</span></div>
+          <div class="gear-slot-stat" style="color:var(--muted);">尚未穿戴</div>
+        `;
+      }
+      wrap.appendChild(card);
+    });
+  };
+  renderSlotCol('paperdollLeft', 'left');
+  renderSlotCol('paperdollRight', 'right');
+
+  const centerEl = document.getElementById('paperdollCenter');
+  if (centerEl) {
+    const hasPort = !!(curH.portrait && window.GAME_ASSETS && window.GAME_ASSETS[curH.portrait]);
+    const imgSrc = hasPort ? window.GAME_ASSETS[curH.portrait] : ((window.GAME_ASSETS && window.GAME_ASSETS[curH.id + '_idle']) || '');
+    const totalAtk = curH.atk + rpg.atkAdd + bonuses.atk;
+    const totalHp = Math.round((curH.hp + rpg.hpAdd + bonuses.hp) * (1 + (bonuses.hpPct || 0)));
+    const totalCrit = Math.round((curH.crit + bonuses.crit) * 100);
+    const totalSpd = curH.spd + bonuses.spd;
+    const auraTag = bonuses.highestRarity === 'legendary'
+      ? '<div style="font-size:10px;color:#fb923c;font-weight:900;">✨ 戰場腳底：傳說烈焰光環</div>'
+      : (bonuses.highestRarity === 'epic'
+        ? '<div style="font-size:10px;color:#c084fc;font-weight:900;">✨ 戰場腳底：史詩秘法光環</div>'
+        : '<div style="font-size:10px;color:var(--muted);">穿戴史詩/傳說裝備開啟戰場光環</div>');
+    const setsHtml = Object.values(GEAR_SETS).map(st => {
+      const cnt = (bonuses.setCounts && bonuses.setCounts[st.id]) || 0;
+      const is2 = cnt >= 2;
+      const is4 = cnt >= 4;
+      return `<div class="set-badge-item${is2 ? ' active' : ''}">${st.name} (${cnt}/4)：2件${st.twoPcDesc}｜4件${st.fourPcDesc}${is4 ? ' ✅' : (is2 ? ' (2件啟動)' : '')}</div>`;
+    }).join('');
+    centerEl.innerHTML = `
+      <div class="paperdoll-portrait" style="border-color:${bonuses.highestRarity ? GEAR_RARITIES[bonuses.highestRarity].color : curH.color};">
+        <img src="${imgSrc}" alt="${curH.name}">
+      </div>
+      <div style="font-weight:900;font-size:14px;color:${curH.color};">${curH.name} Lv.${rpg.lv}</div>
+      <div style="font-size:11px;color:#ffe066;font-weight:800;">⚔️ 裝備戰力：${bonuses.totalPower}</div>
+      ${auraTag}
+      <div class="paperdoll-stats">
+        <span>ATK：<b>${totalAtk}</b></span>
+        <span>HP：<b>${totalHp}</b></span>
+        <span>暴擊：<b>${totalCrit}%</b></span>
+        <span>移速：<b>${totalSpd}</b></span>
+      </div>
+      <div class="set-badge-row">${setsHtml}</div>
+    `;
+  }
+
+  const inspEl = document.getElementById('gearInspector');
+  if (inspEl) {
+    const found = selectedGearUid ? findGearByUid(selectedGearUid) : null;
+    if (!found || !found.item) {
+      inspEl.innerHTML = '<div style="font-size:12px;color:var(--muted);">點選上方 6 格紙娃娃裝備槽或下方背包裝備，即可檢視屬性、穿戴替換、鐵匠鋪強化（+1～+10）或分解換強化石。</div>';
+    } else {
+      const item = found.item;
+      const rMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
+      const cost = getEnhanceCost(item);
+      const isMax = (item.enhance || 0) >= 10;
+      const setLabel = item.setId && GEAR_SETS[item.setId] ? `｜套裝：${GEAR_SETS[item.setId].name}` : '';
+      inspEl.innerHTML = '';
+      const infoDiv = document.createElement('div');
+      infoDiv.innerHTML = `
+        <div style="font-size:13px;font-weight:900;color:${rMeta.color};">${rMeta.name}・${item.name}${item.enhance ? ` +${item.enhance}` : ''} <span style="font-size:11px;color:var(--muted);">iLv.${item.ilvl}${setLabel}</span></div>
+        <div style="font-size:11px;color:var(--text);margin-top:2px;">${formatStatShort(item)}｜戰力 <b>${getGearPowerScore(item)}</b></div>
+      `;
+      const actDiv = document.createElement('div');
+      actDiv.className = 'gear-inspector-actions';
+
+      if (!found.isEquipped) {
+        const btnEq = document.createElement('button');
+        btnEq.className = 'btn btn-sm btn-primary';
+        btnEq.textContent = '✅ 穿戴／替換';
+        btnEq.addEventListener('click', () => {
+          if (equipGearItem(item.uid)) {
+            audio.playSfx('sfx_reload_mag');
+            showToast(`已穿戴【${item.name}】`);
+            renderLobby();
+          }
+        });
+        actDiv.appendChild(btnEq);
+      } else {
+        const btnUn = document.createElement('button');
+        btnUn.className = 'btn btn-sm';
+        btnUn.textContent = '↩️ 卸下';
+        btnUn.addEventListener('click', () => {
+          if (unequipGearSlot(found.slot)) {
+            showToast(`已卸下【${item.name}】`);
+            renderLobby();
+          }
+        });
+        actDiv.appendChild(btnUn);
+      }
+
+      const btnEnh = document.createElement('button');
+      btnEnh.className = 'btn btn-sm';
+      btnEnh.disabled = isMax || (saveData.enhanceStones || 0) < cost.stones || (saveData.honor || 0) < cost.honor;
+      btnEnh.textContent = isMax
+        ? '🔨 已滿級 +10'
+        : `🔨 強化 +${(item.enhance || 0) + 1} (${cost.stones}石 / ${cost.honor}軍功)`;
+      btnEnh.addEventListener('click', () => {
+        const r = enhanceGearItem(item.uid);
+        if (r.ok) {
+          audio.playSfx('sfx_loot_levelup');
+          showToast(`🔨 強化成功！【${r.item.name}】升至 +${r.item.enhance}！`);
+          renderLobby();
+        } else {
+          showToast(r.reason);
+        }
+      });
+      actDiv.appendChild(btnEnh);
+
+      if (!found.isEquipped) {
+        const btnSal = document.createElement('button');
+        btnSal.className = 'btn btn-sm btn-danger';
+        btnSal.textContent = `♻️ 分解 (+${rMeta.salvageStones + (item.enhance || 0) * 3}石)`;
+        btnSal.addEventListener('click', () => {
+          const r = salvageSingleGear(item.uid);
+          if (r.ok) {
+            selectedGearUid = null;
+            showToast(`♻️ 已分解獲得 ${r.stones} 顆強化石`);
+            renderLobby();
+          }
+        });
+        actDiv.appendChild(btnSal);
+      }
+
+      inspEl.appendChild(infoDiv);
+      inspEl.appendChild(actDiv);
+    }
+  }
+
+  const bagWrap = document.getElementById('gearBagGrid');
+  if (bagWrap) {
+    bagWrap.innerHTML = '';
+    const sorted = (saveData.bag || []).slice().sort((a, b) => getGearPowerScore(b) - getGearPowerScore(a));
+    if (sorted.length === 0) {
+      bagWrap.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:8px;">背包目前空空的，出征擊殺敵人、菁英、魔王與開啟寶箱即可掉落發光裝備光柱！</div>';
+    } else {
+      sorted.forEach(item => {
+        const rMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
+        const slotMeta = GEAR_SLOTS.find(s => s.id === item.slot) || GEAR_SLOTS[0];
+        const card = document.createElement('div');
+        card.className = 'gear-item-card' + (selectedGearUid === item.uid ? ' selected' : '');
+        card.style.borderColor = rMeta.color;
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted);">
+            <span>${slotMeta.icon} ${slotMeta.name}</span>
+            <span style="color:${rMeta.color};font-weight:800;">${rMeta.name}</span>
+          </div>
+          <div style="font-size:12px;font-weight:900;color:${rMeta.color};">${item.name}${item.enhance ? ` +${item.enhance}` : ''}</div>
+          <div style="font-size:10px;color:var(--text);">${formatStatShort(item)}</div>
+        `;
+        const quickBtn = document.createElement('button');
+        quickBtn.className = 'btn btn-sm btn-primary';
+        quickBtn.style.marginTop = '4px';
+        quickBtn.textContent = '穿戴';
+        quickBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (equipGearItem(item.uid)) {
+            selectedGearUid = item.uid;
+            audio.playSfx('sfx_reload_mag');
+            showToast(`已穿戴【${item.name}】`);
+            renderLobby();
+          }
+        });
+        card.appendChild(quickBtn);
+        card.addEventListener('click', () => {
+          selectedGearUid = item.uid;
+          renderGearTab();
+        });
+        bagWrap.appendChild(card);
+      });
+    }
+  }
+}
+
 // ================= 大廳 UI 渲染 =================
 function renderLobby() {
   document.getElementById('lobbyHonor').textContent = saveData.honor;
@@ -578,6 +833,7 @@ function renderLobby() {
     const hasPort = !!(h.portrait && window.GAME_ASSETS && window.GAME_ASSETS[h.portrait]);
     const imgSrc = hasPort ? window.GAME_ASSETS[h.portrait] : (window.GAME_ASSETS && window.GAME_ASSETS[h.id + '_idle'] || '');
     const badge = isMain ? '<span class="hero-badge">主戰</span>' : (isPartner ? '<span class="hero-badge ally-b">援護</span>' : '');
+    const rpgLv = getHeroRpgInfo(h.id).lv;
     card.innerHTML = `
       ${badge}
       <div class="hero-portrait-wrap" style="border-color:${h.color};">
@@ -585,7 +841,7 @@ function renderLobby() {
       </div>
       <div class="hero-name" style="color:${h.color};">${h.name}</div>
       <div class="hero-role">${h.title}</div>
-      <div class="hero-stats">HP ${h.hp}｜ATK ${h.atk}｜${h.isRanged ? '遠程' : '近戰'}｜⭐Lv.${getHeroMasteryLv(h.id)}</div>
+      <div class="hero-stats">HP ${h.hp}｜ATK ${h.atk}｜${h.isRanged ? '遠程' : '近戰'}｜Lv.${rpgLv}</div>
     `;
     card.addEventListener('click', () => {
       if (G.pickMode === 'main') {
@@ -676,6 +932,7 @@ function renderLobby() {
   const curSt = STAGES.find(s => s.id === saveData.selectedStage) || STAGES[0];
   document.getElementById('selectedSummary').textContent =
     G.mode === 'bossrush' ? `${curH.name}｜Boss Rush` : (G.mode === 'endless' ? `${curH.name}｜無盡潮水` : `${curH.name}｜第 ${curSt.id} 關・${curSt.name}`);
+  renderGearTab();
 }
 
 function startGame(keepCurrentStage) {
@@ -747,7 +1004,16 @@ function togglePause() {
     G.state = 'paused';
     const dps = Math.round(G.totalDamage / Math.max(1, G.runSeconds));
     const box = document.getElementById('pauseDpsBox');
-    if (box) box.textContent = `📊 本場 DPS：${dps.toLocaleString()}｜總傷害：${G.totalDamage.toLocaleString()}｜破甲：${G.armorBreaks}｜彈反/閃避：${G.perfectCount}`;
+    if (box) box.textContent = `📊 本場 DPS：${dps.toLocaleString()}｜總傷害：${G.totalDamage.toLocaleString()}｜破甲：${G.armorBreaks}｜撞牆：${G.wallSlamsRun || 0}｜彈反/閃避：${G.perfectCount}`;
+    const pqBox = document.getElementById('pauseQuestBox');
+    if (pqBox) {
+      if (Array.isArray(G.battleQuests) && G.battleQuests.length > 0) {
+        pqBox.innerHTML = `<div class="pause-quest-title">📜 冒險者懸賞任務（達成即領史詩／傳說裝備寶箱＋軍功）</div>` +
+          G.battleQuests.map(q => `<div style="display:flex;justify-content:space-between;color:${q.done ? '#69db7c' : 'var(--text)'};"><span>${q.done ? '✅' : '☐'} ${q.label}</span><span>${q.done ? '已領獎' : `${q.prog()}（+${q.rewardHonor}軍功）`}</span></div>`).join('');
+      } else {
+        pqBox.innerHTML = '<div class="pause-quest-title">📜 冒險者懸賞任務：尚未生成</div>';
+      }
+    }
     document.getElementById('pauseModal').classList.add('active');
     if (NET.role === 'host' && NET.connected) NET.send({ type: 'pause', paused: true });
   } else if (G.state === 'paused') {
@@ -927,6 +1193,33 @@ function bindEvents() {
       if (inviteModal) inviteModal.classList.remove('active');
     });
   }
+  const btnAutoEq = document.getElementById('btnAutoEquip');
+  if (btnAutoEq) {
+    btnAutoEq.addEventListener('click', () => {
+      const changed = autoEquipBestGear();
+      if (changed > 0) {
+        audio.playSfx('sfx_loot_levelup');
+        showToast(`⚡ 已一鍵換上 ${changed} 件最強裝備！`);
+      } else {
+        showToast('✅ 目前已穿戴最強裝備！');
+      }
+      renderLobby();
+    });
+  }
+  const btnSalLow = document.getElementById('btnSalvageLow');
+  if (btnSalLow) {
+    btnSalLow.addEventListener('click', () => {
+      const res = salvageLowRarityGear();
+      if (res.count > 0) {
+        audio.playSfx('sfx_reload_mag');
+        selectedGearUid = null;
+        showToast(`♻️ 已分解 ${res.count} 件藍白綠裝，獲得 ${res.stones} 顆強化石！`);
+      } else {
+        showToast('背包內無可分解的藍白綠裝（已保留史詩／傳說）');
+      }
+      renderLobby();
+    });
+  }
 }
 
 
@@ -1053,6 +1346,12 @@ if (typeof window !== 'undefined') {
     toggleStance, triggerTaunt, rescueStuckEnemies, resetInputs, audio,
     WAVE_TRIGGERS, SKILL_CDS, getCoopScale, triggerHeroAction, updateAiCoopBuddy,
     renderLobby, update, render, updateHudDom, bootApp,
-    RUN_CKPT_KEY, saveRunCheckpoint, loadRunCheckpoint, clearRunCheckpoint, restoreRunCheckpoint
+    RUN_CKPT_KEY, saveRunCheckpoint, loadRunCheckpoint, clearRunCheckpoint, restoreRunCheckpoint,
+    GEAR_RARITIES, GEAR_SLOTS, GEAR_SETS, RARITY_ORDER, ADVENTURER_QUEST_POOL,
+    generateGearItem, rollLootRarity, addGearToBag, equipGearItem, unequipGearSlot,
+    autoEquipBestGear, enhanceGearItem, getEnhanceCost, salvageSingleGear, salvageLowRarityGear,
+    computeEquippedBonuses, getGearEffectiveStats, getGearPowerScore,
+    getHeroRpgInfo, grantHeroRpgExp, generateBattleQuests,
+    generateStageObstacles, resolveObstacleCollision, spawnGearDrop, renderGearTab
   };
 }

@@ -31,7 +31,7 @@ function runStaticChecks() {
     'js/engine.js',
     'js/ui.js'
   ];
-  const prodFiles = ['index.html', 'css/style.css', 'manifest.json', ...jsFiles];
+  const prodFiles = ['index.html', 'css/style.css', 'manifest.json', 'sw.js', ...jsFiles];
   assertNoShadowBlur(prodFiles);
 
   // PWA manifest checks
@@ -41,11 +41,13 @@ function runStaticChecks() {
   assert.strictEqual(manifest.orientation, 'landscape');
   assert.strictEqual(manifest.background_color, '#0a0c12');
   assert.strictEqual(manifest.theme_color, '#0a0c12');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2, 'manifest.json must include icons array');
 
   // index.html checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.0'), 'index.html must display BUILD v2.0 watermark');
+  assert.ok(html.includes('BUILD v2.1'), 'index.html must display BUILD v2.1 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
+  assert.ok(html.includes('sw.js'), 'index.html must register sw.js');
   assert.ok(html.includes('css/style.css'), 'index.html must link css/style.css');
   for (const js of jsFiles) {
     assert.ok(html.includes(`src="${js}"`), `index.html must load ${js}`);
@@ -55,6 +57,8 @@ function runStaticChecks() {
   const css = readText('css/style.css');
   assert.ok(css.includes('100dvh'), 'css/style.css must preserve 100dvh');
   assert.ok(css.includes('touch-action: none'), 'css/style.css must preserve touch-action: none');
+  assert.ok(css.includes('max-width: 720px'), 'css/style.css must include mobile portrait 720px layout rules');
+  assert.ok(css.includes('position: static'), 'css/style.css must keep #portraitNotice non-floating');
 
   // engine.js baseline & checkpoint checks
   const engineCode = readText('js/engine.js');
@@ -466,7 +470,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.0');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.1');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -512,7 +516,7 @@ async function runSmoke() {
 
   // 2. Switch lobby tabs
   const tabs = mockDoc.querySelectorAll('.tab-btn');
-  assert.strictEqual(tabs.length, 4, 'Lobby must have 4 tab buttons');
+  assert.strictEqual(tabs.length, 5, 'Lobby must have 5 tab buttons (including v2.1 gear tab)');
   for (const t of tabs) {
     t.click();
     const target = t.getAttribute('data-tab');
@@ -589,13 +593,112 @@ async function runSmoke() {
   assert.ok(ck && typeof ck.stageIdx === 'number', 'Checkpoint wow_azeroth_run_ckpt_v12 must save and load');
   api.clearRunCheckpoint();
 
+  // 8. v2.1 RPG Gear drop, equip, auto-equip, enhance, salvage & persistence
+  api.saveData.bag = [];
+  api.saveData.equipped = { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null };
+  api.saveData.enhanceStones = 30;
+  api.saveData.honor = 500;
+  const dropped = api.spawnGearDrop(300, 540, 'boss', 'epic');
+  assert.ok(dropped && dropped.kind === 'gear' && dropped.gear, 'spawnGearDrop must create a gear loot beam');
+  const commonItem = api.generateGearItem({ stageId: 1, rarity: 'common', slot: 'weapon' });
+  const uncommonItem = api.generateGearItem({ stageId: 1, rarity: 'uncommon', slot: 'helm' });
+  const rareItem = api.generateGearItem({ stageId: 1, rarity: 'rare', slot: 'armor' });
+  const epicWeapon = api.generateGearItem({ stageId: 5, rarity: 'epic', slot: 'weapon', setId: 'judgement' });
+  const epicHelm = api.generateGearItem({ stageId: 5, rarity: 'epic', slot: 'helm', setId: 'judgement' });
+  const legArmor = api.generateGearItem({ stageId: 10, rarity: 'legendary', slot: 'armor', setId: 'judgement' });
+  const legGloves = api.generateGearItem({ stageId: 10, rarity: 'legendary', slot: 'gloves', setId: 'judgement' });
+  [commonItem, uncommonItem, rareItem, epicWeapon, epicHelm, legArmor, legGloves].forEach((it) => api.addGearToBag(it));
+
+  // Auto-equip strongest should equip epic/legendary over common/uncommon/rare
+  const changed = api.autoEquipBestGear();
+  assert.ok(changed >= 4, 'autoEquipBestGear must equip best items');
+  assert.strictEqual(api.saveData.equipped.weapon.uid, epicWeapon.uid);
+  assert.strictEqual(api.saveData.equipped.armor.uid, legArmor.uid);
+
+  // Set bonus calculation (4pc Judgement -> hpPct + holyThorns, highestRarity === 'legendary')
+  const bonuses = api.computeEquippedBonuses();
+  assert.ok(bonuses.hpPct >= 0.18, '2pc Judgement must grant hpPct >= 0.18');
+  assert.ok(bonuses.holyThorns > 0, '4pc Judgement must grant holyThorns');
+  assert.strictEqual(bonuses.highestRarity, 'legendary', 'Equipping legendary must trigger legendary aura');
+
+  // Verify Frost Throne 2pc/4pc & Gorehowl 2pc/4pc calculations
+  api.saveData.equipped = {
+    weapon: api.generateGearItem({ stageId: 5, rarity: 'epic', slot: 'weapon', setId: 'frozenthrone' }),
+    helm: api.generateGearItem({ stageId: 5, rarity: 'epic', slot: 'helm', setId: 'frozenthrone' }),
+    armor: api.generateGearItem({ stageId: 5, rarity: 'epic', slot: 'armor', setId: 'gorehowl' }),
+    gloves: api.generateGearItem({ stageId: 5, rarity: 'epic', slot: 'gloves', setId: 'gorehowl' }),
+    boots: null, trinket: null
+  };
+  const mixB = api.computeEquippedBonuses();
+  assert.ok(mixB.critDmgAdd >= 0.35, '2pc Frost Throne must grant critDmgAdd >= 0.35');
+  assert.ok(mixB.atkSpdPct >= 0.18, '2pc Gorehowl must grant atkSpdPct >= 0.18');
+  assert.strictEqual(mixB.highestRarity, 'epic', 'Equipping epic must trigger epic aura');
+
+  // Enhance equipped item
+  const beforeAtk = api.getGearEffectiveStats(api.saveData.equipped.weapon).atk;
+  const beforeStones = api.saveData.enhanceStones;
+  const beforeHonor = api.saveData.honor;
+  const enhRes = api.enhanceGearItem(api.saveData.equipped.weapon.uid);
+  assert.strictEqual(enhRes.ok, true, 'enhanceGearItem must succeed with enough stones & honor');
+  assert.strictEqual(api.saveData.equipped.weapon.enhance, 1);
+  assert.ok(api.saveData.enhanceStones < beforeStones && api.saveData.honor < beforeHonor, 'enhanceGearItem must deduct stones and honor');
+  assert.ok(api.getGearEffectiveStats(api.saveData.equipped.weapon).atk > beforeAtk, 'Enhancing weapon must increase effective ATK');
+
+  // Salvage low rarity (white/green/blue) keeps epic/legendary and increases stones
+  const keepEpic = api.generateGearItem({ stageId: 5, rarity: 'epic', slot: 'boots' });
+  api.addGearToBag(keepEpic);
+  const preSalvageStones = api.saveData.enhanceStones;
+  const salRes = api.salvageLowRarityGear();
+  assert.ok(salRes.count >= 3, 'salvageLowRarityGear must salvage common/uncommon/rare items');
+  assert.ok(api.saveData.enhanceStones > preSalvageStones, 'salvageLowRarityGear must grant enhance stones');
+  assert.ok(api.saveData.bag.every((it) => it.rarity === 'epic' || it.rarity === 'legendary'), 'salvageLowRarityGear must keep epic/legendary items');
+
+  // Verify persistence in tjk_wow_arcade_save_v1
+  const persisted = JSON.parse(sandbox.localStorage.getItem('tjk_wow_arcade_save_v1'));
+  assert.ok(persisted && persisted.equipped && persisted.enhanceStones === api.saveData.enhanceStones, 'Save must persist to tjk_wow_arcade_save_v1');
+
+  // 9. v2.1 Hero RPG leveling & Battle Quests
+  const lvBefore = api.getHeroRpgInfo('hero_paladin');
+  const lvRes = api.grantHeroRpgExp('hero_paladin', 500);
+  const lvAfter = api.getHeroRpgInfo('hero_paladin');
+  assert.strictEqual(lvRes.leveledUp, true, 'grantHeroRpgExp must level up hero');
+  assert.ok(lvAfter.lv > lvBefore.lv && lvAfter.hpAdd > lvBefore.hpAdd && lvAfter.atkAdd > lvBefore.atkAdd, 'Hero RPG level must raise base HP/ATK');
+
+  const quests = api.generateBattleQuests();
+  assert.strictEqual(quests.length, 3, 'generateBattleQuests must generate 3 quests');
+  api.G.battleQuests = quests;
+  api.G.kills = 99; api.G.armorBreaks = 99; api.G.maxComboRun = 99; api.G.wallSlamsRun = 99; api.G.perfectCount = 99; api.G.propsBrokenRun = 99;
+  const bagBeforeQuest = api.saveData.bag.length;
+  api.G.state = 'playing';
+  api.update(0.016);
+  assert.ok(api.G.battleQuests.every((q) => q.done), 'Completed battle quests must be marked done');
+  assert.ok(api.saveData.bag.length >= bagBeforeQuest + 3, 'Completing 3 quests must grant 3 epic/legendary gear items');
+
+  // 10. v2.1 3D Obstacles generation, collision & WALL SLAM!
+  const obsList = api.generateStageObstacles(api.STAGES[0], 'campaign');
+  assert.ok(obsList.length >= 4 && obsList.length <= 6, 'Campaign stage must generate 4-6 3D obstacles');
+  const pillar = obsList.find((o) => o.solid);
+  assert.ok(pillar, 'Stage must include at least one solid 3D pillar/barricade');
+  const testMob = { x: pillar.x, y: pillar.y, vx: 280, hp: 1000, maxHp: 1000, stunTimer: 0, wallSlamCd: 0, kind: 'mob', dead: false };
+  api.G.wallSlamsRun = 0;
+  const colRes = api.resolveObstacleCollision(testMob, [pillar], true);
+  assert.strictEqual(colRes.collided, true, 'Entity overlapping solid obstacle must collide');
+  assert.strictEqual(colRes.wallSlam, true, 'Knocked-back enemy hitting 3D pillar must trigger WALL SLAM!');
+  assert.strictEqual(testMob.hp, 750, 'WALL SLAM! must deal 25% maxHP bonus damage');
+  assert.ok(testMob.stunTimer >= 1.5, 'WALL SLAM! must stun enemy for 1.5s');
+  assert.strictEqual(api.G.wallSlamsRun, 1, 'WALL SLAM! must increment G.wallSlamsRun');
+
+  // Render gear tab & canvas to verify no exceptions
+  api.renderGearTab();
+  api.render();
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed: 0 shadowBlur, 8/8 MP3s, Tier 0/1A/1B, ?room=4829, tabs, combat, boss enrage BGM, rogue confirm, fallback audio, checkpoint.');
+  console.log('✅ Smoke tests passed (v2.1): 0 forbidden blur calls, PWA SW/icons, portrait CSS, 5 tabs, 8/8 MP3s, ?room=4829, boss enrage BGM, rogue confirm, gear loot/equip/enhance/salvage, 3 sets, RPG leveling, 3 quests, 3D obstacle WALL SLAM!');
 }
 
 runSmoke().catch((err) => {

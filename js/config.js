@@ -90,7 +90,7 @@ const REAL_JUKEBOX_IDS = [
   'raid_sanctum', 'raid_scourge_boss1', 'boss_enrage', 'victory'
 ];
 
-const BUILD_VERSION = 'v2.0';
+const BUILD_VERSION = 'v2.1';
 // 四段式冷卻時間基準（秒）：主武 0s / 次武短 CD 3.0s / 重招中 CD 7.5s / 大絕長 CD 22.0s
 const SKILL_CDS = { wep1: 0, wep2: 3.0, wep3: 7.5, wep4: 22.0 };
 const STORAGE_KEY = 'tjk_wow_arcade_save_v1';
@@ -402,8 +402,419 @@ let saveData = {
   selectedStage: 1,
   difficulty: 'normal',
   affixEnabled: true,
-  mastery: {}
+  mastery: {},
+  // v2.1 RPG 刷寶紙娃娃與等級永久存檔
+  enhanceStones: 30,
+  bag: [],
+  equipped: { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null },
+  heroRpg: {}
 };
+
+// ================= v2.1 RPG 裝備、套裝、英雄升級與懸賞任務系統 =================
+const RARITY_ORDER = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+const GEAR_RARITIES = {
+  common:    { id: 'common',    name: '一般', color: '#d1d5db', mul: 1.00, salvageStones: 2,  beamH: 65 },
+  uncommon:  { id: 'uncommon',  name: '優良', color: '#4ade80', mul: 1.35, salvageStones: 5,  beamH: 90 },
+  rare:      { id: 'rare',      name: '菁英', color: '#60a5fa', mul: 1.75, salvageStones: 10, beamH: 120 },
+  epic:      { id: 'epic',      name: '史詩', color: '#c084fc', mul: 2.30, salvageStones: 25, beamH: 155 },
+  legendary: { id: 'legendary', name: '傳說', color: '#fb923c', mul: 3.10, salvageStones: 60, beamH: 195 }
+};
+const GEAR_SLOTS = [
+  { id: 'weapon',  name: '武器', icon: '⚔️', side: 'left' },
+  { id: 'helm',    name: '頭盔', icon: '🪖', side: 'left' },
+  { id: 'armor',   name: '胸甲', icon: '🛡️', side: 'left' },
+  { id: 'gloves',  name: '護手', icon: '🧤', side: 'right' },
+  { id: 'boots',   name: '戰靴', icon: '👢', side: 'right' },
+  { id: 'trinket', name: '飾品', icon: '💍', side: 'right' }
+];
+const GEAR_SETS = {
+  judgement: {
+    id: 'judgement',
+    name: '審判聖光套',
+    color: '#ffe066',
+    twoPcDesc: '最大生命 +18%',
+    fourPcDesc: '受擊聖光反傷 120% 攻擊＋燃燒',
+    twoPc: { hpPct: 0.18 },
+    fourPc: { holyThorns: 1.2 }
+  },
+  frozenthrone: {
+    id: 'frozenthrone',
+    name: '冰封王座套',
+    color: '#60a5fa',
+    twoPcDesc: '暴擊傷害 +35%',
+    fourPcDesc: '攻擊 35% 機率附帶極寒冰緩',
+    twoPc: { critDmgAdd: 0.35 },
+    fourPc: { chillOnHit: 0.35 }
+  },
+  gorehowl: {
+    id: 'gorehowl',
+    name: '血吼狂戰套',
+    color: '#fb7185',
+    twoPcDesc: '攻擊速度 +18%',
+    fourPcDesc: '擊殺敵人回復 5% 最大生命',
+    twoPc: { atkSpdPct: 0.18 },
+    fourPc: { killHealPct: 0.05 }
+  }
+};
+const GEAR_SET_IDS = Object.keys(GEAR_SETS);
+const GEAR_SLOT_NAMES = {
+  weapon:  ['巨劍', '戰斧', '法杖', '符文刃', '長弓', '戰錘'],
+  helm:    ['王冠', '戰盔', '護面', '兜帽', '頭環'],
+  armor:   ['胸甲', '鎖甲', '法袍', '鱗甲', '聖鎧'],
+  gloves:  ['護手', '鐵腕', '手套', '握拳', '臂甲'],
+  boots:   ['戰靴', '長靴', '脛甲', '輕靴', '重靴'],
+  trinket: ['徽章', '聖物', '符印', '吊墜', '戒璽']
+};
+let _gearUidSeq = 1;
+const BAG_MAX_SIZE = 60;
+
+function getGearEffectiveStats(item) {
+  if (!item || !item.stats) return { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 };
+  const enhMul = 1 + (item.enhance || 0) * 0.12;
+  return {
+    atk: Math.round((item.stats.atk || 0) * enhMul),
+    hp: Math.round((item.stats.hp || 0) * enhMul),
+    crit: Number(((item.stats.crit || 0) * enhMul).toFixed(4)),
+    spd: Math.round((item.stats.spd || 0) * enhMul),
+    critDmg: Number(((item.stats.critDmg || 0) * enhMul).toFixed(3))
+  };
+}
+
+function getGearPowerScore(item) {
+  if (!item) return 0;
+  const s = getGearEffectiveStats(item);
+  const rIdx = Math.max(0, RARITY_ORDER.indexOf(item.rarity));
+  return Math.round(s.atk * 5 + s.hp * 0.45 + s.crit * 900 + s.spd * 2 + s.critDmg * 260 + rIdx * 22 + (item.setId ? 18 : 0));
+}
+
+function rollLootRarity(stageId, diffKey, sourceKind) {
+  if (sourceKind === 'quest_chest') {
+    const legChance = Math.min(0.45, 0.22 + (stageId || 1) * 0.01 + (diffKey === 'mythic' ? 0.12 : (diffKey === 'heroic' ? 0.06 : 0)));
+    return Math.random() < legChance ? 'legendary' : 'epic';
+  }
+  const stBonus = Math.min(20, Math.max(0, (stageId || 1) - 1));
+  const diffMul = diffKey === 'mythic' ? 2.1 : (diffKey === 'heroic' ? 1.45 : 1.0);
+  const srcBoost = sourceKind === 'boss' ? 2.6 : (sourceKind === 'chest' ? 1.9 : (sourceKind === 'elite' || sourceKind === 'bounty' || sourceKind === 'goblin' ? 1.55 : 1.0));
+  const legW = (sourceKind === 'mob' ? 1.2 : 4.5) * diffMul * srcBoost + stBonus * 0.45;
+  const epicW = (sourceKind === 'mob' ? 5.0 : 16.0) * diffMul * srcBoost + stBonus * 0.9;
+  const rareW = 24 + (sourceKind === 'boss' ? 22 : 10);
+  const uncomW = sourceKind === 'boss' ? 14 : 32;
+  const comW = (sourceKind === 'boss' || sourceKind === 'chest') ? 4 : 36;
+  const total = comW + uncomW + rareW + epicW + legW;
+  let r = Math.random() * total;
+  if ((r -= legW) <= 0) return 'legendary';
+  if ((r -= epicW) <= 0) return 'epic';
+  if ((r -= rareW) <= 0) return 'rare';
+  if ((r -= uncomW) <= 0) return 'uncommon';
+  return 'common';
+}
+
+function generateGearItem(opts) {
+  const o = opts || {};
+  const stageId = Math.max(1, Number(o.stageId) || (saveData.selectedStage || 1));
+  const diffKey = o.diffKey || saveData.difficulty || 'normal';
+  const sourceKind = o.sourceKind || 'mob';
+  const rarity = (o.rarity && GEAR_RARITIES[o.rarity]) ? o.rarity : rollLootRarity(stageId, diffKey, sourceKind);
+  const slotObj = (o.slot && GEAR_SLOTS.find(s => s.id === o.slot)) || GEAR_SLOTS[Math.floor(Math.random() * GEAR_SLOTS.length)];
+  const rMeta = GEAR_RARITIES[rarity];
+  let setId = o.setId && GEAR_SETS[o.setId] ? o.setId : null;
+  if (!setId && (rarity === 'epic' || rarity === 'legendary' || (rarity === 'rare' && Math.random() < 0.45))) {
+    setId = GEAR_SET_IDS[Math.floor(Math.random() * GEAR_SET_IDS.length)];
+  }
+  const ilvl = Math.round(stageId * 5 + (diffKey === 'mythic' ? 12 : (diffKey === 'heroic' ? 6 : 0)) + RARITY_ORDER.indexOf(rarity) * 4);
+  const baseScale = (1 + stageId * 0.11) * rMeta.mul;
+  const stats = { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 };
+  if (slotObj.id === 'weapon') {
+    stats.atk = Math.round(11 * baseScale);
+    stats.crit = Number((0.015 * rMeta.mul).toFixed(4));
+    stats.critDmg = Number((0.05 * rMeta.mul).toFixed(3));
+  } else if (slotObj.id === 'helm') {
+    stats.hp = Math.round(72 * baseScale);
+    stats.atk = Math.round(3 * baseScale);
+  } else if (slotObj.id === 'armor') {
+    stats.hp = Math.round(110 * baseScale);
+    stats.atk = Math.round(2 * baseScale);
+  } else if (slotObj.id === 'gloves') {
+    stats.atk = Math.round(7 * baseScale);
+    stats.crit = Number((0.02 * rMeta.mul).toFixed(4));
+  } else if (slotObj.id === 'boots') {
+    stats.hp = Math.round(48 * baseScale);
+    stats.spd = Math.round(10 * rMeta.mul);
+  } else {
+    stats.atk = Math.round(6 * baseScale);
+    stats.hp = Math.round(45 * baseScale);
+    stats.crit = Number((0.018 * rMeta.mul).toFixed(4));
+    stats.critDmg = Number((0.06 * rMeta.mul).toFixed(3));
+  }
+  const baseNames = GEAR_SLOT_NAMES[slotObj.id] || ['裝備'];
+  const baseName = baseNames[Math.floor(Math.random() * baseNames.length)];
+  const prefix = setId ? GEAR_SETS[setId].name.slice(0, 2) + '・' : rMeta.name + '・';
+  return {
+    uid: 'g_' + Date.now().toString(36) + '_' + (_gearUidSeq++),
+    name: prefix + baseName,
+    slot: slotObj.id,
+    rarity,
+    setId,
+    ilvl,
+    enhance: 0,
+    stats
+  };
+}
+
+function addGearToBag(item) {
+  if (!item) return null;
+  if (!Array.isArray(saveData.bag)) saveData.bag = [];
+  if (saveData.bag.length >= BAG_MAX_SIZE) {
+    // 滿包時優先自動分解最弱的白/綠/藍裝
+    const lowIdx = saveData.bag.findIndex(it => it && (it.rarity === 'common' || it.rarity === 'uncommon' || it.rarity === 'rare'));
+    if (lowIdx >= 0) {
+      const removed = saveData.bag.splice(lowIdx, 1)[0];
+      const meta = GEAR_RARITIES[removed.rarity] || GEAR_RARITIES.common;
+      saveData.enhanceStones = (saveData.enhanceStones || 0) + meta.salvageStones;
+    } else {
+      const meta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
+      saveData.enhanceStones = (saveData.enhanceStones || 0) + meta.salvageStones;
+      persistSave();
+      return null;
+    }
+  }
+  saveData.bag.push(item);
+  persistSave();
+  return item;
+}
+
+function equipGearItem(uid) {
+  if (!Array.isArray(saveData.bag)) saveData.bag = [];
+  if (!saveData.equipped) saveData.equipped = { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null };
+  const idx = saveData.bag.findIndex(it => it && it.uid === uid);
+  if (idx < 0) return false;
+  const item = saveData.bag[idx];
+  const slot = item.slot;
+  if (!GEAR_SLOTS.some(s => s.id === slot)) return false;
+  const prev = saveData.equipped[slot];
+  saveData.bag.splice(idx, 1);
+  if (prev) saveData.bag.push(prev);
+  saveData.equipped[slot] = item;
+  persistSave();
+  return true;
+}
+
+function unequipGearSlot(slot) {
+  if (!saveData.equipped || !saveData.equipped[slot]) return false;
+  const prev = saveData.equipped[slot];
+  saveData.equipped[slot] = null;
+  if (!Array.isArray(saveData.bag)) saveData.bag = [];
+  saveData.bag.push(prev);
+  persistSave();
+  return true;
+}
+
+function autoEquipBestGear() {
+  if (!saveData.equipped) saveData.equipped = { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null };
+  if (!Array.isArray(saveData.bag)) saveData.bag = [];
+  let changed = 0;
+  GEAR_SLOTS.forEach(s => {
+    const slot = s.id;
+    const cur = saveData.equipped[slot];
+    let best = cur;
+    let bestIdx = -1;
+    let bestScore = getGearPowerScore(cur);
+    for (let i = 0; i < saveData.bag.length; i++) {
+      const cand = saveData.bag[i];
+      if (!cand || cand.slot !== slot) continue;
+      const sc = getGearPowerScore(cand);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = cand;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0 && best) {
+      saveData.bag.splice(bestIdx, 1);
+      if (cur) saveData.bag.push(cur);
+      saveData.equipped[slot] = best;
+      changed++;
+    }
+  });
+  if (changed > 0) persistSave();
+  return changed;
+}
+
+function getEnhanceCost(item) {
+  const lv = (item && item.enhance) || 0;
+  return { stones: 4 + lv * 3, honor: 25 + lv * 20 };
+}
+
+function findGearByUid(uid) {
+  if (saveData.equipped) {
+    for (const s of GEAR_SLOTS) {
+      const eq = saveData.equipped[s.id];
+      if (eq && eq.uid === uid) return { item: eq, isEquipped: true, slot: s.id };
+    }
+  }
+  if (Array.isArray(saveData.bag)) {
+    const idx = saveData.bag.findIndex(it => it && it.uid === uid);
+    if (idx >= 0) return { item: saveData.bag[idx], isEquipped: false, bagIdx: idx };
+  }
+  return null;
+}
+
+function enhanceGearItem(uid) {
+  const found = findGearByUid(uid);
+  if (!found || !found.item) return { ok: false, reason: '找不到裝備' };
+  const item = found.item;
+  if ((item.enhance || 0) >= 10) return { ok: false, reason: '已達強化上限 +10' };
+  const cost = getEnhanceCost(item);
+  if ((saveData.enhanceStones || 0) < cost.stones) return { ok: false, reason: `強化石不足（需 ${cost.stones}）` };
+  if ((saveData.honor || 0) < cost.honor) return { ok: false, reason: `軍功不足（需 ${cost.honor}）` };
+  saveData.enhanceStones -= cost.stones;
+  saveData.honor -= cost.honor;
+  item.enhance = (item.enhance || 0) + 1;
+  persistSave();
+  return { ok: true, item, cost };
+}
+
+function salvageSingleGear(uid) {
+  if (!Array.isArray(saveData.bag)) return { ok: false, stones: 0 };
+  const idx = saveData.bag.findIndex(it => it && it.uid === uid);
+  if (idx < 0) return { ok: false, stones: 0 };
+  const item = saveData.bag.splice(idx, 1)[0];
+  const meta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
+  const stones = meta.salvageStones + (item.enhance || 0) * 3;
+  saveData.enhanceStones = (saveData.enhanceStones || 0) + stones;
+  persistSave();
+  return { ok: true, item, stones };
+}
+
+function salvageLowRarityGear() {
+  if (!Array.isArray(saveData.bag)) saveData.bag = [];
+  let count = 0;
+  let stones = 0;
+  const kept = [];
+  for (const item of saveData.bag) {
+    if (item && (item.rarity === 'common' || item.rarity === 'uncommon' || item.rarity === 'rare')) {
+      const meta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
+      stones += meta.salvageStones + (item.enhance || 0) * 3;
+      count++;
+    } else if (item) {
+      kept.push(item);
+    }
+  }
+  saveData.bag = kept;
+  saveData.enhanceStones = (saveData.enhanceStones || 0) + stones;
+  persistSave();
+  return { count, stones };
+}
+
+function computeEquippedBonuses() {
+  const res = {
+    atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0,
+    hpPct: 0, critDmgAdd: 0, atkSpdPct: 0,
+    holyThorns: 0, chillOnHit: 0, killHealPct: 0,
+    setCounts: {},
+    activeSets: [],
+    highestRarity: null,
+    totalPower: 0
+  };
+  let bestRank = -1;
+  if (saveData.equipped) {
+    GEAR_SLOTS.forEach(s => {
+      const item = saveData.equipped[s.id];
+      if (!item) return;
+      const eff = getGearEffectiveStats(item);
+      res.atk += eff.atk;
+      res.hp += eff.hp;
+      res.crit += eff.crit;
+      res.spd += eff.spd;
+      res.critDmg += eff.critDmg;
+      res.totalPower += getGearPowerScore(item);
+      if (item.setId && GEAR_SETS[item.setId]) {
+        res.setCounts[item.setId] = (res.setCounts[item.setId] || 0) + 1;
+      }
+      const rIdx = RARITY_ORDER.indexOf(item.rarity);
+      if (rIdx > bestRank) bestRank = rIdx;
+    });
+  }
+  if (bestRank >= 4) res.highestRarity = 'legendary';
+  else if (bestRank === 3) res.highestRarity = 'epic';
+
+  GEAR_SET_IDS.forEach(sid => {
+    const cnt = res.setCounts[sid] || 0;
+    const def = GEAR_SETS[sid];
+    if (cnt >= 2) {
+      if (def.twoPc.hpPct) res.hpPct += def.twoPc.hpPct;
+      if (def.twoPc.critDmgAdd) res.critDmgAdd += def.twoPc.critDmgAdd;
+      if (def.twoPc.atkSpdPct) res.atkSpdPct += def.twoPc.atkSpdPct;
+      res.activeSets.push({ id: sid, name: def.name, count: cnt, tier: cnt >= 4 ? 4 : 2, desc: cnt >= 4 ? `${def.twoPcDesc} / ${def.fourPcDesc}` : def.twoPcDesc });
+    }
+    if (cnt >= 4) {
+      if (def.fourPc.holyThorns) res.holyThorns += def.fourPc.holyThorns;
+      if (def.fourPc.chillOnHit) res.chillOnHit += def.fourPc.chillOnHit;
+      if (def.fourPc.killHealPct) res.killHealPct += def.fourPc.killHealPct;
+    }
+  });
+  return res;
+}
+
+// 英雄 RPG 經驗值與等級 (Lv.1 → Lv.60)
+const HERO_RPG_MAX_LV = 60;
+function getHeroRpgExpNeeded(lv) {
+  return Math.round(100 + (Math.max(1, lv) - 1) * 65);
+}
+function getHeroRpgInfo(hid) {
+  if (!saveData.heroRpg) saveData.heroRpg = {};
+  const rec = saveData.heroRpg[hid] || { lv: 1, exp: 0 };
+  const lv = Math.max(1, Math.min(HERO_RPG_MAX_LV, Math.floor(rec.lv || 1)));
+  const exp = Math.max(0, Math.floor(rec.exp || 0));
+  const nextExp = lv >= HERO_RPG_MAX_LV ? 0 : getHeroRpgExpNeeded(lv);
+  return {
+    lv,
+    exp,
+    nextExp,
+    hpAdd: (lv - 1) * 28,
+    atkAdd: (lv - 1) * 3
+  };
+}
+function grantHeroRpgExp(hid, amt) {
+  if (!saveData.heroRpg) saveData.heroRpg = {};
+  if (!saveData.heroRpg[hid]) saveData.heroRpg[hid] = { lv: 1, exp: 0 };
+  const rec = saveData.heroRpg[hid];
+  const oldLv = Math.max(1, Math.min(HERO_RPG_MAX_LV, rec.lv || 1));
+  if (oldLv >= HERO_RPG_MAX_LV) return { leveledUp: false, oldLv, newLv: oldLv, levelsGained: 0 };
+  rec.exp = (rec.exp || 0) + Math.max(0, Math.round(amt || 0));
+  let curLv = oldLv;
+  while (curLv < HERO_RPG_MAX_LV && rec.exp >= getHeroRpgExpNeeded(curLv)) {
+    rec.exp -= getHeroRpgExpNeeded(curLv);
+    curLv++;
+  }
+  if (curLv >= HERO_RPG_MAX_LV) rec.exp = 0;
+  rec.lv = curLv;
+  persistSave();
+  return { leveledUp: curLv > oldLv, oldLv, newLv: curLv, levelsGained: curLv - oldLv };
+}
+
+// 局內冒險者懸賞任務（每場隨機生成 3 個）
+const ADVENTURER_QUEST_POOL = [
+  { id: 'aq_kills',    label: '擊殺 20 名敵人',       target: 20, rewardHonor: 140, val: () => G.kills },
+  { id: 'aq_breaks',   label: '破甲 2 次',            target: 2,  rewardHonor: 160, val: () => G.armorBreaks },
+  { id: 'aq_combo',    label: '連擊達 35',            target: 35, rewardHonor: 150, val: () => G.maxComboRun },
+  { id: 'aq_wallslam', label: '觸發撞牆暈眩 2 次',     target: 2,  rewardHonor: 180, val: () => G.wallSlamsRun || 0 },
+  { id: 'aq_perfect',  label: '完美彈反/閃避 2 次',    target: 2,  rewardHonor: 150, val: () => G.perfectCount },
+  { id: 'aq_props',    label: '擊破 4 個場景物',       target: 4,  rewardHonor: 120, val: () => G.propsBrokenRun }
+];
+function generateBattleQuests() {
+  const shuffled = ADVENTURER_QUEST_POOL.slice().sort(() => Math.random() - 0.5).slice(0, 3);
+  return shuffled.map(q => ({
+    id: q.id,
+    label: q.label,
+    target: q.target,
+    rewardHonor: q.rewardHonor,
+    done: false,
+    prog: () => `${Math.min(q.target, q.val())}/${q.target}`,
+    check: () => q.val() >= q.target
+  }));
+}
+
 function getHeroMasteryLv(hid) {
   const xp = (saveData.mastery && saveData.mastery[hid]) || 0;
   return Math.min(10, 1 + Math.floor(xp / 250));
@@ -437,6 +848,18 @@ function loadSave() {
         if (DIFFICULTIES[p.difficulty]) saveData.difficulty = p.difficulty;
         if (typeof p.affixEnabled === 'boolean') saveData.affixEnabled = p.affixEnabled;
         if (p.mastery && typeof p.mastery === 'object') saveData.mastery = p.mastery;
+        // v2.1 RPG 欄位向下相容載入
+        if (typeof p.enhanceStones === 'number' && !isNaN(p.enhanceStones)) saveData.enhanceStones = Math.max(0, Math.floor(p.enhanceStones));
+        if (Array.isArray(p.bag)) saveData.bag = p.bag.filter(it => it && it.uid && GEAR_RARITIES[it.rarity]);
+        if (p.equipped && typeof p.equipped === 'object') {
+          const nextEq = { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null };
+          GEAR_SLOTS.forEach(s => {
+            const it = p.equipped[s.id];
+            if (it && it.uid && GEAR_RARITIES[it.rarity]) nextEq[s.id] = it;
+          });
+          saveData.equipped = nextEq;
+        }
+        if (p.heroRpg && typeof p.heroRpg === 'object') saveData.heroRpg = p.heroRpg;
       }
     }
   } catch (e) {}

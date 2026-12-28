@@ -79,8 +79,39 @@ const G = {
   allyCallsRun: 0,
   damageTakenRun: 0,
   runQuest: null,
-  runQuestDone: false
+  runQuestDone: false,
+  // v2.1 RPG 懸賞、撞牆、3D 地形障礙與前景視差粒子
+  battleQuests: [],
+  wallSlamsRun: 0,
+  obstacles: [],
+  fgParticles: []
 };
+
+// ================= v2.1 離屏預繪稀有度光環（純漸層繪製） =================
+function createRarityAuraCanvas(r, g, b) {
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  const c = document.createElement('canvas');
+  c.width = 160;
+  c.height = 72;
+  const gctx = c.getContext && c.getContext('2d');
+  if (!gctx) return c;
+  const grad = gctx.createRadialGradient(80, 36, 8, 80, 36, 76);
+  grad.addColorStop(0, `rgba(${r},${g},${b},0.55)`);
+  grad.addColorStop(0.55, `rgba(${r},${g},${b},0.28)`);
+  grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  gctx.fillStyle = grad;
+  gctx.beginPath();
+  gctx.ellipse(80, 36, 76, 32, 0, 0, Math.PI * 2);
+  gctx.fill();
+  gctx.strokeStyle = `rgba(${r},${g},${b},0.82)`;
+  gctx.lineWidth = 2.5;
+  gctx.beginPath();
+  gctx.ellipse(80, 36, 56, 22, 0, 0, Math.PI * 2);
+  gctx.stroke();
+  return c;
+}
+const epicAuraCanvas = createRarityAuraCanvas(192, 132, 252);
+const legendaryAuraCanvas = createRarityAuraCanvas(251, 146, 60);
 
 function getDiff() { return DIFFICULTIES[saveData.difficulty] || DIFFICULTIES.normal; }
 
@@ -125,13 +156,17 @@ function createPlayer(heroId, slot) {
   const t = saveData.talents;
   const b = G.buffs;
   const mLv = getHeroMasteryLv(h.id);
-  const maxHp = Math.round(h.hp * (1 + t.t_hp * 0.10 + (mLv - 1) * 0.03 + syn.hpBonus) * b.hpMul);
+  const gearBonuses = computeEquippedBonuses();
+  const rpgInfo = getHeroRpgInfo(h.id);
+  const maxHp = Math.round((h.hp + rpgInfo.hpAdd + gearBonuses.hp) * (1 + t.t_hp * 0.10 + (mLv - 1) * 0.03 + syn.hpBonus + (gearBonuses.hpPct || 0)) * b.hpMul);
   const startRage = G.qaBossJump ? 100 : (saveData.selectedTrinket === 'tr_darkmoon' ? 60 : 20);
   return {
     slot: isP2 ? 2 : 1,
     def: h,
     partnerDef: partner,
     synergy: syn,
+    gearBonuses,
+    rpgInfo,
     x: isP2 ? 155 : 210, y: isP2 ? 590 : 545, z: 0, vz: 0,
     facing: 1,
     hp: maxHp, maxHp,
@@ -182,6 +217,92 @@ function applyActiveStageGear() {
   }
 }
 
+// ================= v2.1 2.5D 軟體繪製 3D 立體地形障礙與撞牆機制 =================
+function generateStageObstacles(st, mode) {
+  const list = [];
+  const bgId = (st && st.bg) || '';
+  const isIce = /icc|frozen|naxx|ulduar/.test(bgId);
+  const isFel = /bt_|nighthold|hyjal|sunwell/.test(bgId);
+  const hazardKind = isIce ? 'frost_zone' : 'lava_rift';
+  const solidKinds = isIce ? ['pillar', 'pillar', 'barricade'] : (isFel ? ['pillar', 'barricade', 'pillar'] : ['pillar', 'barricade', 'pillar']);
+  const count = (mode === 'campaign') ? 5 : 2;
+  const xs = (mode === 'campaign')
+    ? [1220, 2320, 3260, 4680, 5680]
+    : [490, 890];
+  const ys = [490, 595, 535, 485, 590];
+  for (let i = 0; i < count; i++) {
+    const isHazard = (mode === 'campaign' && (i === 1 || i === 3));
+    const kind = isHazard ? hazardKind : solidKinds[i % solidKinds.length];
+    const w = isHazard ? 156 : (kind === 'barricade' ? 116 : 74);
+    const d = isHazard ? 64 : (kind === 'barricade' ? 42 : 44);
+    const h = isHazard ? 0 : (kind === 'barricade' ? 68 : 138);
+    list.push({
+      id: 'obs_' + i,
+      kind,
+      solid: !isHazard,
+      theme: isIce ? 'ice' : (isFel ? 'fel' : 'molten'),
+      x: xs[i],
+      y: ys[i],
+      w,
+      d,
+      h,
+      hitFlash: 0
+    });
+  }
+  return list;
+}
+
+function resolveObstacleCollision(ent, obstacles, isEnemy) {
+  if (!ent || !Array.isArray(obstacles) || obstacles.length === 0) return { collided: false, wallSlam: false, slamDmg: 0 };
+  ent._terrainSlow = 1.0;
+  let collided = false;
+  let wallSlam = false;
+  let slamDmg = 0;
+  const erx = isEnemy ? 26 : 24;
+  const ery = isEnemy ? 16 : 15;
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i];
+    if (!obs) continue;
+    const hw = obs.w * 0.5 + erx;
+    const hd = obs.d * 0.5 + ery;
+    const dx = ent.x - obs.x;
+    const dy = ent.y - obs.y;
+    const ox = hw - Math.abs(dx);
+    const oy = hd - Math.abs(dy);
+    if (ox > 0 && oy > 0) {
+      if (!obs.solid) {
+        ent._terrainSlow = 0.65;
+        continue;
+      }
+      collided = true;
+      if (ox <= oy) {
+        ent.x += dx >= 0 ? ox : -ox;
+      } else {
+        ent.y += dy >= 0 ? oy : -oy;
+      }
+      if (isEnemy && !ent.dead && Math.abs(ent.vx || 0) >= 135 && (ent.wallSlamCd || 0) <= 0) {
+        wallSlam = true;
+        ent.wallSlamCd = 0.75;
+        obs.hitFlash = 0.25;
+        ent.vx = -ent.vx * 0.35;
+        ent.stunTimer = Math.max(ent.stunTimer || 0, 1.5);
+        const rawSlam = Math.round(ent.maxHp * 0.25);
+        slamDmg = (ent.kind === 'boss' && ent.barHp) ? Math.min(rawSlam, Math.round(ent.barHp * 0.16)) : rawSlam;
+        ent.hp = Math.max(1, ent.hp - slamDmg);
+        ent.hitFlash = 0.22;
+        if (typeof G !== 'undefined') {
+          G.totalDamage += slamDmg;
+          G.wallSlamsRun = (G.wallSlamsRun || 0) + 1;
+        }
+        if (typeof audio !== 'undefined' && audio.playSfx) audio.playSfx('sfx_shield_break');
+        if (typeof spawnVfx === 'function') spawnVfx('vfx_crit_slash', ent.x, ent.y - 75, 190, 0.32, true);
+        if (typeof spawnFloatText === 'function') spawnFloatText(`💥 WALL SLAM! +${slamDmg}`, ent.x, ent.y - 175, '#fb923c', true);
+      }
+    }
+  }
+  return { collided, wallSlam, slamDmg };
+}
+
 function initStage(keepPlayerProgress) {
   const st = currentStageDef();
   G.stageLen = (G.mode === 'bossrush' || G.mode === 'endless') ? 1360 : 7200;
@@ -201,13 +322,18 @@ function initStage(keepPlayerProgress) {
     G.propsBrokenRun = 0;
     G.allyCallsRun = 0;
     G.damageTakenRun = 0;
-    G.runQuest = RUN_QUESTS[Math.floor(Math.random() * RUN_QUESTS.length)];
+    G.wallSlamsRun = 0;
+    G.battleQuests = generateBattleQuests();
+    G.runQuest = G.battleQuests[0] || RUN_QUESTS[0];
     G.runQuestDone = false;
   }
-  // Dynamic Raid Weather particles (v1.4 #10)
+  // 2.5D 3D 立體地形障礙生成（4~6 個長廊障礙／減速裂谷）
+  G.obstacles = generateStageObstacles(st, G.mode);
+  // Dynamic Raid Weather particles (v1.4 #10) + Foreground parallax particles (v2.1)
   G.weatherParticles = [];
+  G.fgParticles = [];
   const bgId = st.bg || '';
-  const wType = /icc|frozen|naxx|ulduar/.test(bgId) ? 'snow' : (/bt_|nighthold|hyjal/.test(bgId) ? 'fel' : 'ember');
+  const wType = /icc|frozen|naxx|ulduar/.test(bgId) ? 'snow' : (/bt_|nighthold|hyjal|sunwell/.test(bgId) ? 'fel' : (/aq40|ulduar|naxx/.test(bgId) ? 'shadow' : 'ember'));
   for (let wi = 0; wi < 34; wi++) {
     G.weatherParticles.push({
       type: wType,
@@ -216,6 +342,17 @@ function initStage(keepPlayerProgress) {
       vx: wType === 'snow' ? (-35 - Math.random() * 45) : (wType === 'fel' ? (12 - Math.random() * 24) : (25 + Math.random() * 35)),
       vy: wType === 'snow' ? (75 + Math.random() * 65) : (-35 - Math.random() * 45),
       sz: 2 + Math.random() * 3.5
+    });
+  }
+  for (let fi = 0; fi < 22; fi++) {
+    G.fgParticles.push({
+      type: wType,
+      x: Math.random() * CANVAS_W,
+      y: Math.random() * CANVAS_H,
+      vx: wType === 'snow' ? (-95 - Math.random() * 75) : (wType === 'fel' ? (22 - Math.random() * 44) : (48 + Math.random() * 52)),
+      vy: wType === 'snow' ? (110 + Math.random() * 80) : (-45 - Math.random() * 55),
+      sz: 3.5 + Math.random() * 4.5,
+      depth: 1.25 + Math.random() * 0.6
     });
   }
   G.bountyTimer = 0;
@@ -594,7 +731,9 @@ function calcHeroDamage(mult, target, attacker) {
   const rankInfo = getComboRankInfo(G.combo);
   const mLv = getHeroMasteryLv(p.def.id);
   const stanceAtk = (G.stance === 'berserk') ? 1.18 : 0.92;
-  let base = p.def.atk * (1 + t.t_atk * 0.08 + (mLv - 1) * 0.03 + p.synergy.atkBonus) * b.atkMul * rankInfo.dmgMul * stanceAtk * mult;
+  const gb = p.gearBonuses || computeEquippedBonuses();
+  const rpgAtk = p.rpgInfo ? p.rpgInfo.atkAdd : 0;
+  let base = (p.def.atk + rpgAtk + gb.atk) * (1 + t.t_atk * 0.08 + (mLv - 1) * 0.03 + p.synergy.atkBonus) * b.atkMul * rankInfo.dmgMul * stanceAtk * mult;
 
   // 死神的意志飾品疊攻
   if (saveData.selectedTrinket === 'tr_will') {
@@ -620,11 +759,11 @@ function calcHeroDamage(mult, target, attacker) {
   if (target && target.maxArmor > 0 && target.armor <= 0) base *= 1.50;
   if (target && target.shockTimer > 0) base *= 1.20; // 感電易傷
 
-  let critChance = p.def.crit + t.t_crit * 0.03 + b.critAdd + (saveData.selectedTrinket === 'tr_fang' ? 0.06 : 0) + (G.activeStageGear.includes('w_warglaives') ? 0.10 : 0);
+  let critChance = p.def.crit + t.t_crit * 0.03 + b.critAdd + (gb.crit || 0) + (saveData.selectedTrinket === 'tr_fang' ? 0.06 : 0) + (G.activeStageGear.includes('w_warglaives') ? 0.10 : 0);
   if (p.def.id === 'hero_sylvanas' && target && (isAir || target.kind === 'boss')) critChance += 0.12;
 
   let isCrit = p.perfectCounterReady || isBackstab || (Math.random() < critChance);
-  let critMul = b.critDmg;
+  let critMul = b.critDmg + (gb.critDmg || 0) + (gb.critDmgAdd || 0);
   if (p.def.id === 'hero_dh' && G.combo >= 15) critMul += 0.35;
   if (p.perfectCounterReady) {
     critMul = Math.max(critMul, 2.25);
@@ -832,7 +971,8 @@ function triggerHeroAction(p, type) {
 
   // （1）主武器攻擊：0 CD、3 段連斬＋衝刺突襲
   const inBanner = G.banners.some(bn => Math.hypot(p.x - bn.x, p.y - bn.y) < 165);
-  const fangSpd = ((saveData.selectedTrinket === 'tr_fang') ? 0.85 : 1.0) * (inBanner ? 0.78 : 1.0);
+  const gbAtkSpd = (p.gearBonuses && p.gearBonuses.atkSpdPct) ? (1 / (1 + p.gearBonuses.atkSpdPct)) : 1.0;
+  const fangSpd = ((saveData.selectedTrinket === 'tr_fang') ? 0.85 : 1.0) * (inBanner ? 0.78 : 1.0) * gbAtkSpd;
   const isDashAtk = (p.dashAttackWindow > 0);
   p.dashAttackWindow = 0;
   p.comboStep = (p.comboReset > 0) ? ((p.comboStep % 3) + 1) : 1;
@@ -1104,6 +1244,10 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
   const totalLs = G.buffs.lifesteal * 0.5 + (G.activeStageGear.includes('s_vamp') ? 0.012 : 0);
   if (totalLs > 0) p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * totalLs));
   if (G.activeStageGear.includes('w_frostmourne') && Math.random() < 0.25 && e.kind !== 'boss') { e.freezeTimer = Math.max(e.freezeTimer || 0, 1.4); }
+  // v2.1 冰封王座 4 件套：攻擊機率附加極寒冰緩
+  if (p && p.gearBonuses && p.gearBonuses.chillOnHit > 0 && Math.random() < p.gearBonuses.chillOnHit) {
+    e.chillTimer = Math.max(e.chillTimer || 0, 3.0);
+  }
 
   if ((G.activeStageGear.includes('s_chain') && Math.random() < 0.40) || (G.buffs.chainLightning && Math.random() < 0.35) || (p.def.id === 'hero_thrall' && Math.random() < 0.22)) {
     spawnVfx('vfx_tesla_orb', e.x, e.y - 90, 150, 0.24, true);
@@ -1135,6 +1279,12 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
     else if (G.multiKill === 8) { spawnFloatText('👑 GODLIKE! 軍功+60', p.x, p.y - 190, '#ff6b6b', true); G.earnedHonor += 60; }
 
     if (p.def.id === 'hero_dk') p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.04));
+    // v2.1 血吼狂戰 4 件套：擊殺回血
+    if (p && p.gearBonuses && p.gearBonuses.killHealPct > 0) {
+      const kHeal = Math.round(p.maxHp * p.gearBonuses.killHealPct);
+      p.hp = Math.min(p.maxHp, p.hp + kHeal);
+      spawnFloatText(`+${kHeal}`, p.x, p.y - 170, '#4ade80', false);
+    }
 
     // 血池詞綴：菁英死亡留毒圈
     if (G.activeAffix && G.activeAffix.id === 'sanguine' && (e.kind === 'elite' || e.kind === 'bounty')) {
@@ -1150,18 +1300,36 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
     audio.playSfx(e.kind === 'boss' ? 'sfx_explosion' : 'sfx_loot_levelup');
 
     addHeroMasteryXp(p.def.id, e.kind === 'boss' ? 95 : (e.kind === 'elite' || e.kind === 'bounty' ? 28 : 5));
+    // v2.1 英雄 RPG 經驗值與升級
+    const expGain = e.kind === 'boss' ? 160 : (e.kind === 'bounty' ? 85 : (e.kind === 'elite' ? 50 : (e.kind === 'goblin' ? 75 : 18)));
+    const lvRes = grantHeroRpgExp(p.def.id, expGain);
+    if (lvRes.leveledUp) {
+      p.rpgInfo = getHeroRpgInfo(p.def.id);
+      const hpGain = lvRes.levelsGained * 28;
+      p.maxHp += hpGain;
+      p.hp = Math.min(p.maxHp, p.hp + hpGain + Math.round(p.maxHp * 0.25));
+      spawnVfx('vfx_holy_aura', p.x, p.y - 80, 230, 0.5, true);
+      spawnFloatText(`✨ LEVEL UP! Lv.${lvRes.newLv}`, p.x, p.y - 210, '#ffe066', true);
+      audio.playSfx('sfx_loot_levelup');
+      showToast(`⬆️ ${p.def.name} 升至 Lv.${lvRes.newLv}！基礎 HP/ATK 永久提升！`);
+    }
+
     if ((e.kind === 'elite' || e.kind === 'bounty') && Math.random() < 0.20) {
       G.banners.push({ x: e.x, y: e.y, timer: 10.5 });
       showToast('🚩 戰場插下金色戰旗！站入光環享攻速+25%與回血！');
     }
     if (e.kind === 'goblin') {
       spawnDrop(e.x, e.y, true, true);
+      spawnGearDrop(e.x + 28, e.y, 'goblin');
       unlockAchievement('ach_goblin', '藏寶獵人', 150);
     } else if (e.kind === 'bounty') {
       G.bountyActive = false;
       spawnDrop(e.x, e.y, true, true);
-      showToast('🏆 懸賞領主討伐成功！掉落傳說橘武＋雙倍軍功！');
+      spawnGearDrop(e.x + 28, e.y, 'bounty');
+      showToast('🏆 懸賞領主討伐成功！掉落傳說橘武＋裝備光柱＋雙倍軍功！');
     } else if (e.kind === 'boss') {
+      spawnGearDrop(e.x - 30, e.y, 'boss');
+      spawnGearDrop(e.x + 30, e.y, 'boss');
       G.hitstop = 0.09;
       G.slowMoTimer = 0.75;
       G.bossClearTimer = 0.75;
@@ -1175,9 +1343,13 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
           spawnVfx('vfx_crit_slash', other.x, other.y - 80, 140, 0.3, true);
         }
       });
-      showToast(`🏆 魔王【${e.name}】討伐成功！即將進入軍需整備營地！`);
-    } else if (Math.random() < 0.03) {
-      spawnDrop(e.x, e.y, false, false);
+      showToast(`🏆 魔王【${e.name}】討伐成功！掉落 2 道裝備光柱，即將進入軍需整備營地！`);
+    } else if (e.kind === 'elite') {
+      spawnGearDrop(e.x, e.y, 'elite');
+      if (Math.random() < 0.25) spawnDrop(e.x, e.y, false, false);
+    } else {
+      if (Math.random() < 0.12) spawnGearDrop(e.x, e.y, 'mob');
+      if (Math.random() < 0.03) spawnDrop(e.x, e.y, false, false);
     }
   }
 }
@@ -1210,6 +1382,7 @@ function damageProp(pr, dmg) {
       spawnVfx('vfx_holy_aura', pr.x, pr.y - 60, 220, 0.4, true);
       audio.playSfx('sfx_loot_levelup');
       spawnDrop(pr.x, pr.y, true, Math.random() < 0.35);
+      spawnGearDrop(pr.x + 26, pr.y, 'chest');
       G.gold += 90;
       spawnFloatText('🎁 史詩寶箱 +90 G！', pr.x, pr.y - 125, '#ffd43b', true);
       return;
@@ -1259,6 +1432,30 @@ function spawnDrop(x, y, fromProp, forceLegendary) {
   G.drops.push(item);
 }
 
+// v2.1 戰場裝備光柱掉落
+function spawnGearDrop(x, y, sourceKind, forcedRarity) {
+  const st = currentStageDef();
+  const gear = generateGearItem({
+    stageId: st ? st.id : 1,
+    diffKey: saveData.difficulty || 'normal',
+    sourceKind: sourceKind || 'mob',
+    rarity: forcedRarity || undefined
+  });
+  const rMeta = GEAR_RARITIES[gear.rarity] || GEAR_RARITIES.common;
+  const drop = {
+    kind: 'gear',
+    key: 'wow_prop_iron_crate',
+    gear,
+    rarityColor: rMeta.color,
+    beamH: rMeta.beamH || 90,
+    x: Math.max(40, Math.min((G.stageLen || 7200) - 40, x)),
+    y: Math.max(LANE_TOP + 12, Math.min(LANE_BOTTOM - 12, y)),
+    bob: 0
+  };
+  G.drops.push(drop);
+  return drop;
+}
+
 function damagePlayer(rawDmg, attacker, targetPlayer) {
   const p = targetPlayer || G.player;
   if (!p || p.downed || p.invuln > 0 || G.qaGod) return;
@@ -1299,6 +1496,12 @@ function damagePlayer(rawDmg, attacker, targetPlayer) {
   G.combo = 0;
   audio.playSfx('sfx_hit_alarm');
   spawnFloatText(`-${dmg}`, p.x, p.y - 140, '#ff6b6b', true);
+  // v2.1 審判聖光 4 件套：受擊聖光反傷＋燃燒
+  if (p.gearBonuses && p.gearBonuses.holyThorns > 0 && attacker && !attacker.dead && attacker.hp > 0) {
+    const tDmg = Math.max(20, Math.round((p.def.atk + (p.rpgInfo ? p.rpgInfo.atkAdd : 0) + (p.gearBonuses.atk || 0)) * p.gearBonuses.holyThorns));
+    damageEnemy(attacker, tDmg, false, false, false, 40, false, 'burn', p, false);
+    spawnFloatText(`✨ 聖光反傷 ${tDmg}!`, attacker.x, attacker.y - 160, '#ffe066', false);
+  }
 
   if (p.hp <= 0 && p.def.id === 'hero_paladin' && !p.paladinBubbleUsed) {
     p.paladinBubbleUsed = true;
@@ -1324,6 +1527,27 @@ function damagePlayer(rawDmg, attacker, targetPlayer) {
 
 function onStageCleared() {
   const st = currentStageDef();
+  // v2.1 過關自動拾取場上尚未撿取的裝備光柱＋通關經驗值
+  if (Array.isArray(G.drops)) {
+    let autoCount = 0;
+    for (let i = G.drops.length - 1; i >= 0; i--) {
+      const d = G.drops[i];
+      if (d && d.kind === 'gear' && d.gear) {
+        addGearToBag(d.gear);
+        G.drops.splice(i, 1);
+        autoCount++;
+      }
+    }
+    if (autoCount > 0) showToast(`🎒 通關自動收入 ${autoCount} 件戰利品裝備！`);
+  }
+  if (G.player) {
+    const clearExp = 120 + st.id * 25;
+    const lvRes = grantHeroRpgExp(G.player.def.id, clearExp);
+    if (lvRes.leveledUp) {
+      G.player.rpgInfo = getHeroRpgInfo(G.player.def.id);
+      showToast(`✨ 通關升級！${G.player.def.name} Lv.${lvRes.newLv}`);
+    }
+  }
   if (G.mode === 'endless') {
     const wasBossWave = (G.endlessWave % 3 === 0);
     G.endlessWave++;
@@ -1492,7 +1716,9 @@ function updateHeroUnit(p, ix, iy, dt, isBossP3) {
     const mag = Math.hypot(ix, iy);
     if (mag > 0.05) {
       const nx = mag > 1 ? ix / mag : ix, ny = mag > 1 ? iy / mag : iy;
-      const spd = p.def.spd * G.buffs.spdMul * (p.legendary ? 1.22 : 1) * (G.feverTimer > 0 ? 1.15 : 1) * (G.activeStageGear.includes('w_warglaives') ? 1.15 : 1);
+      const gearSpd = (p.gearBonuses && p.gearBonuses.spd) ? p.gearBonuses.spd : 0;
+      const terrainSlow = p._terrainSlow || 1.0;
+      const spd = (p.def.spd + gearSpd) * terrainSlow * G.buffs.spdMul * (p.legendary ? 1.22 : 1) * (G.feverTimer > 0 ? 1.15 : 1) * (G.activeStageGear.includes('w_warglaives') ? 1.15 : 1);
       p.x += nx * spd * dt;
       p.y += ny * (spd * 0.68) * dt;
       if (Math.abs(nx) > 0.08) p.facing = nx > 0 ? 1 : -1;
@@ -1500,6 +1726,7 @@ function updateHeroUnit(p, ix, iy, dt, isBossP3) {
     }
   }
 
+  resolveObstacleCollision(p, G.obstacles, false);
   const minX = G.waveLocked ? (G.lockMinX + 45) : 45;
   const maxX = G.waveLocked ? (G.lockMaxX - 45) : (G.stageLen - 45);
   p.x = Math.max(minX, Math.min(maxX, p.x));
@@ -1599,14 +1826,39 @@ function update(dt) {
     if (tm.hp <= 0 || !tm.bossRef || tm.bossRef.dead) { G.totems.splice(ti, 1); continue; }
     tm.bossRef.hp = Math.min(tm.bossRef.maxHp, tm.bossRef.hp + tm.bossRef.maxHp * 0.015 * worldDt);
   }
-  // Dynamic Weather update (v1.4 #10)
+  // Dynamic Weather update (v1.4 #10) + Foreground parallax particles (v2.1)
   G.weatherParticles.forEach(wp => {
     wp.x += wp.vx * dt; wp.y += wp.vy * dt;
     if (wp.x < 0) wp.x += CANVAS_W; if (wp.x > CANVAS_W) wp.x -= CANVAS_W;
     if (wp.y < 0) wp.y += CANVAS_H; if (wp.y > CANVAS_H) wp.y -= CANVAS_H;
   });
-  // Run Challenge Quest completion check (v1.4 #15)
-  if (G.runQuest && !G.runQuestDone && G.runQuest.check()) {
+  G.fgParticles.forEach(fp => {
+    fp.x += fp.vx * dt; fp.y += fp.vy * dt;
+    if (fp.x < -40) fp.x += CANVAS_W + 80; if (fp.x > CANVAS_W + 40) fp.x -= CANVAS_W + 80;
+    if (fp.y < -40) fp.y += CANVAS_H + 80; if (fp.y > CANVAS_H + 40) fp.y -= CANVAS_H + 80;
+  });
+  G.obstacles.forEach(obs => { if (obs.hitFlash > 0) obs.hitFlash = Math.max(0, obs.hitFlash - dt); });
+  // v2.1 局內 3 懸賞任務完成檢查（直接獎勵史詩／傳說裝備寶箱與軍功）
+  if (Array.isArray(G.battleQuests) && G.battleQuests.length > 0) {
+    G.battleQuests.forEach(q => {
+      if (!q.done && q.check()) {
+        q.done = true;
+        const stNow = currentStageDef();
+        G.earnedHonor += q.rewardHonor || 150;
+        const rewardGear = generateGearItem({
+          stageId: stNow ? stNow.id : 1,
+          diffKey: saveData.difficulty || 'normal',
+          sourceKind: 'quest_chest'
+        });
+        addGearToBag(rewardGear);
+        const rMeta = GEAR_RARITIES[rewardGear.rarity] || GEAR_RARITIES.epic;
+        audio.playSfx('sfx_multikill');
+        showToast(`📜 懸賞達成【${q.label}】！獲 ${rMeta.name}【${rewardGear.name}】＋軍功 ${q.rewardHonor}！`);
+        if (G.player) spawnFloatText(`🎁 ${rMeta.name}寶箱!`, G.player.x, G.player.y - 195, rMeta.color, true);
+      }
+    });
+    G.runQuestDone = G.battleQuests.every(q => q.done);
+  } else if (G.runQuest && !G.runQuestDone && G.runQuest.check()) {
     G.runQuestDone = true;
     G.earnedHonor += 250;
     G.gold += 180;
@@ -1749,6 +2001,15 @@ function update(dt) {
         p.legendaryTimer = 12 * (1 + saveData.talents.t_luck * 0.15);
         spawnVfx(d.leg.vfx, p.x, p.y - 80, 220, 0.4, true);
         showToast(`👑 拾取傳說橘武：${d.leg.name}！`);
+      } else if (d.kind === 'gear' && d.gear) {
+        const added = addGearToBag(d.gear);
+        const rMeta = GEAR_RARITIES[d.gear.rarity] || GEAR_RARITIES.common;
+        if (added) {
+          spawnFloatText(`🎒 ${rMeta.name}・${d.gear.name}`, d.x, d.y - 82, rMeta.color, d.gear.rarity === 'epic' || d.gear.rarity === 'legendary');
+          showToast(`✨ 獲得 ${rMeta.name}裝備：【${d.gear.name}】（已存入永久背包）`);
+        } else {
+          spawnFloatText(`💎 滿包自動分解 +${rMeta.salvageStones}石`, d.x, d.y - 82, '#a5d8ff', false);
+        }
       }
       G.drops.splice(i, 1);
     }
@@ -1837,6 +2098,7 @@ function update(dt) {
     if (e.dead || e.hp <= 0) { G.enemies.splice(i, 1); continue; }
     if (e.hitFlash > 0) e.hitFlash -= dt;
     if (e.weakTimer > 0) e.weakTimer -= worldDt;
+    if (e.wallSlamCd > 0) e.wallSlamCd = Math.max(0, e.wallSlamCd - dt);
 
     // 元素異常持續傷害
     if (e.burnTimer > 0) { e.burnTimer -= worldDt; e.hp -= 28 * worldDt; }
@@ -1858,6 +2120,7 @@ function update(dt) {
       if (e.enteredArena || (nextX >= G.lockMinX + 35 && nextX <= G.lockMaxX - 35) || Math.abs(nextX - (G.lockMinX + CANVAS_W / 2)) < Math.abs(e.x - (G.lockMinX + CANVAS_W / 2))) {
         e.x = nextX;
       }
+      resolveObstacleCollision(e, G.obstacles, true);
       e.vx *= Math.pow(0.05, worldDt);
     }
     if (!e.enteredArena && e.x >= G.lockMinX + 42 && e.x <= G.lockMaxX - 42) e.enteredArena = true;
@@ -1894,7 +2157,7 @@ function update(dt) {
     const targetP = (livingPlayers.length === 2 && Math.hypot(G.player2.x - e.x, G.player2.y - e.y) < Math.hypot(G.player.x - e.x, G.player.y - e.y)) ? G.player2 : (livingPlayers[0] || G.player);
     const dx = targetP.x - e.x, dy = targetP.y - e.y;
     e.facing = dx >= 0 ? 1 : -1;
-    const spdMod = (e.chillTimer > 0 ? 0.6 : 1.0) * (e.aura === 'frenzy' ? 1.18 : 1.0);
+    const spdMod = (e.chillTimer > 0 ? 0.6 : 1.0) * (e.aura === 'frenzy' ? 1.18 : 1.0) * (e._terrainSlow || 1.0);
 
     if (e.kind === 'boss') {
       if (e.phaseInvuln > 0) e.phaseInvuln -= dt;
@@ -1948,6 +2211,7 @@ function update(dt) {
         e.stridePhase += worldDt * 9;
       }
     }
+    resolveObstacleCollision(e, G.obstacles, true);
     if (e.enteredArena) e.x = Math.max(G.lockMinX + 35, Math.min(G.lockMaxX - 35, e.x));
     e.y = Math.max(LANE_TOP, Math.min(LANE_BOTTOM, e.y));
   }
@@ -2125,6 +2389,123 @@ function renderClientSnapshot(s) {
   });
 }
 
+// ================= v2.1 軟體繪製 3D 立體地形障礙（純漸層繪製） =================
+function draw3DObstacle(obs, camX) {
+  if (!obs || !ctx) return;
+  const sx = obs.x - camX;
+  const sy = obs.y;
+  const hw = obs.w * 0.5;
+  const hd = obs.d * 0.5;
+
+  if (!obs.solid) {
+    ctx.save();
+    if (obs.kind === 'frost_zone') {
+      const grad = ctx.createRadialGradient(sx, sy, 8, sx, sy, hw);
+      grad.addColorStop(0, 'rgba(96,165,250,0.48)');
+      grad.addColorStop(0.7, 'rgba(56,189,248,0.22)');
+      grad.addColorStop(1, 'rgba(56,189,248,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, hw, hd, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(147,197,253,0.72)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, hw * 0.85, hd * 0.8, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      const grad = ctx.createRadialGradient(sx, sy, 8, sx, sy, hw);
+      grad.addColorStop(0, 'rgba(251,146,60,0.58)');
+      grad.addColorStop(0.6, 'rgba(220,38,38,0.34)');
+      grad.addColorStop(1, 'rgba(220,38,38,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, hw, hd, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(251,191,36,0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sx - hw * 0.7, sy - 4);
+      ctx.lineTo(sx - hw * 0.2, sy + 6);
+      ctx.lineTo(sx + hw * 0.25, sy - 5);
+      ctx.lineTo(sx + hw * 0.68, sy + 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  // 透視陰影（純半透明填充，純漸層繪製）
+  const skewX = 18;
+  const h = obs.h || 120;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.beginPath();
+  ctx.ellipse(sx + 10, sy + hd * 0.55, hw * 1.18, hd * 0.75, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const flash = obs.hitFlash > 0;
+  const topColor = flash ? '#fff3bf' : (obs.theme === 'ice' ? '#7dd3fc' : (obs.theme === 'fel' ? '#4ade80' : '#6b7280'));
+  const frontColor = flash ? '#fde68a' : (obs.theme === 'ice' ? '#1d4ed8' : (obs.theme === 'fel' ? '#14532d' : '#374151'));
+  const sideColor = flash ? '#fcd34d' : (obs.theme === 'ice' ? '#1e3a8a' : (obs.theme === 'fel' ? '#052e16' : '#1f2937'));
+  const runeColor = obs.theme === 'ice' ? '#bae6fd' : (obs.theme === 'fel' ? '#86efac' : '#fb923c');
+
+  // 正面
+  ctx.fillStyle = frontColor;
+  ctx.beginPath();
+  ctx.moveTo(sx - hw, sy - h);
+  ctx.lineTo(sx + hw, sy - h);
+  ctx.lineTo(sx + hw, sy);
+  ctx.lineTo(sx - hw, sy);
+  ctx.closePath();
+  ctx.fill();
+
+  // 右側立體面
+  ctx.fillStyle = sideColor;
+  ctx.beginPath();
+  ctx.moveTo(sx + hw, sy - h);
+  ctx.lineTo(sx + hw + skewX, sy - h - hd * 0.55);
+  ctx.lineTo(sx + hw + skewX, sy - hd * 0.55);
+  ctx.lineTo(sx + hw, sy);
+  ctx.closePath();
+  ctx.fill();
+
+  // 頂面
+  ctx.fillStyle = topColor;
+  ctx.beginPath();
+  ctx.moveTo(sx - hw, sy - h);
+  ctx.lineTo(sx - hw + skewX, sy - h - hd * 0.55);
+  ctx.lineTo(sx + hw + skewX, sy - h - hd * 0.55);
+  ctx.lineTo(sx + hw, sy - h);
+  ctx.closePath();
+  ctx.fill();
+
+  // 邊線描邊增強立體感
+  ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(sx - hw, sy - h, obs.w, h);
+
+  // 符文或鉚釘細節
+  if (obs.kind === 'pillar') {
+    ctx.strokeStyle = runeColor;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - h + 18);
+    ctx.lineTo(sx, sy - 18);
+    ctx.moveTo(sx - 12, sy - h * 0.55);
+    ctx.lineTo(sx + 12, sy - h * 0.55);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = runeColor;
+    for (let rx = -hw + 14; rx <= hw - 14; rx += 26) {
+      ctx.beginPath();
+      ctx.arc(sx + rx, sy - h * 0.5, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function render() {
   if (!ctx) return;
   ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
@@ -2231,7 +2612,15 @@ function render() {
     }
   });
 
+  // v2.1 地面裂谷／寒冰減速帶
+  G.obstacles.forEach(obs => {
+    if (!obs.solid && obs.x >= G.camX - 220 && obs.x <= G.camX + CANVAS_W + 220) {
+      draw3DObstacle(obs, G.camX);
+    }
+  });
+
   const drawList = [];
+  G.obstacles.forEach(obs => { if (obs.solid && obs.x >= G.camX - 180 && obs.x <= G.camX + CANVAS_W + 180) drawList.push({ y: obs.y, type: 'obs', obj: obs }); });
   G.props.forEach(pr => { if (!pr.broken && pr.x >= G.camX - 160 && pr.x <= G.camX + CANVAS_W + 160) drawList.push({ y: pr.y, type: 'prop', obj: pr }); });
   G.drops.forEach(d => drawList.push({ y: d.y, type: 'drop', obj: d }));
   G.enemies.forEach(e => drawList.push({ y: e.y, type: 'enemy', obj: e }));
@@ -2241,7 +2630,9 @@ function render() {
   drawList.sort((a, b) => a.y - b.y);
 
   for (const item of drawList) {
-    if (item.type === 'prop') {
+    if (item.type === 'obs') {
+      draw3DObstacle(item.obj, G.camX);
+    } else if (item.type === 'prop') {
       const pr = item.obj;
       if (pr.isChest) {
         ctx.save(); ctx.strokeStyle = '#ffd43b'; ctx.lineWidth = 3;
@@ -2250,7 +2641,42 @@ function render() {
       drawSpriteAnchored(getImg(pr.key), pr.x - G.camX, pr.y, 0, pr.isChest ? 132 : 125, false, pr.hitFlash);
     } else if (item.type === 'drop') {
       const d = item.obj;
-      drawSpriteAnchored(getImg(d.key), d.x - G.camX, d.y, 10 + Math.sin(d.bob) * 7, d.kind === 'legendary' ? 112 : 86, false, 0);
+      if (d.kind === 'gear' && d.gear) {
+        const sx = d.x - G.camX;
+        const rColor = d.rarityColor || '#d1d5db';
+        const beamH = d.beamH || 90;
+        const bobY = Math.sin(d.bob) * 5;
+        ctx.save();
+        // 垂直發光裝備光柱（純線性漸層，純漸層繪製）
+        const grad = ctx.createLinearGradient(sx, d.y, sx, d.y - beamH);
+        grad.addColorStop(0, rColor);
+        grad.addColorStop(0.55, rColor + '66');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(sx - 12, d.y - beamH, 24, beamH);
+        ctx.strokeStyle = rColor;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(sx, d.y, 34, 13, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = rColor;
+        ctx.beginPath();
+        ctx.arc(sx, d.y - 24 + bobY, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#0a0c12';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.font = '900 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = rColor;
+        ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+        ctx.lineWidth = 3;
+        ctx.strokeText(d.gear.name, sx, d.y - 46 + bobY);
+        ctx.fillText(d.gear.name, sx, d.y - 46 + bobY);
+        ctx.restore();
+      } else {
+        drawSpriteAnchored(getImg(d.key), d.x - G.camX, d.y, 10 + Math.sin(d.bob) * 7, d.kind === 'legendary' ? 112 : 86, false, 0);
+      }
     } else if (item.type === 'ally') {
       const al = item.obj;
       drawSpriteAnchored(getImg(`${al.def.id}_${al.struck ? 'strike' : 'windup'}`) || getImg(`${al.def.id}_idle`), al.x - G.camX, al.y, 12, 232, al.facing === -1, 0, 0.88);
@@ -2317,6 +2743,17 @@ function render() {
       const bob = (p.state === 'idle') ? Math.abs(Math.sin(p.stridePhase)) * 6 : 0;
       const alpha = p.downed ? 0.38 : ((p.state === 'dodge') ? 0.62 : (p.invuln > 0 && Math.floor(p.invuln * 20) % 2 === 0 ? 0.68 : 1));
 
+      // v2.1 史詩／傳說裝備離屏預繪光環（純漸層繪製）
+      const hiRarity = p.gearBonuses && p.gearBonuses.highestRarity;
+      if (hiRarity === 'legendary' || hiRarity === 'epic') {
+        const auraImg = hiRarity === 'legendary' ? legendaryAuraCanvas : epicAuraCanvas;
+        if (auraImg) {
+          const pulse = 1 + Math.sin(G.runSeconds * 5) * 0.08;
+          const aw = 160 * pulse, ah = 72 * pulse;
+          ctx.drawImage(auraImg, sx - aw / 2, p.y - ah / 2, aw, ah);
+        }
+      }
+
       if (p.legendary || p.perfectCounterReady || p.state === 'guard' || p.chargeTime >= 0.42) {
         ctx.save();
         ctx.strokeStyle = p.state === 'guard' ? '#dee2e6' : (p.chargeTime >= 0.42 ? '#ffe066' : (p.legendary ? p.legendary.color : '#69db7c'));
@@ -2374,8 +2811,18 @@ function render() {
   if (G.weatherParticles.length > 0) {
     ctx.save();
     G.weatherParticles.forEach(wp => {
-      ctx.fillStyle = wp.type === 'snow' ? 'rgba(225,245,255,0.55)' : (wp.type === 'fel' ? 'rgba(85,240,120,0.5)' : 'rgba(255,145,55,0.55)');
+      ctx.fillStyle = wp.type === 'snow' ? 'rgba(225,245,255,0.55)' : (wp.type === 'fel' ? 'rgba(85,240,120,0.5)' : (wp.type === 'shadow' ? 'rgba(167,139,250,0.45)' : 'rgba(255,145,55,0.55)'));
       ctx.beginPath(); ctx.arc(wp.x, wp.y, wp.sz, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+  }
+  // Foreground atmospheric parallax particles (v2.1)
+  if (G.fgParticles && G.fgParticles.length > 0) {
+    ctx.save();
+    G.fgParticles.forEach(fp => {
+      const px = ((fp.x - G.camX * (fp.depth - 1)) % CANVAS_W + CANVAS_W) % CANVAS_W;
+      ctx.fillStyle = fp.type === 'snow' ? 'rgba(240,249,255,0.42)' : (fp.type === 'fel' ? 'rgba(74,222,128,0.36)' : (fp.type === 'shadow' ? 'rgba(192,132,252,0.34)' : 'rgba(251,146,60,0.42)'));
+      ctx.beginPath(); ctx.arc(px, fp.y, fp.sz, 0, Math.PI * 2); ctx.fill();
     });
     ctx.restore();
   }
