@@ -3554,7 +3554,11 @@ function renderClientSnapshot(s) {
   } else {
     ctx.fillStyle = '#121622';
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-    if (typeof ASSETS_LOADER !== 'undefined' && st) ASSETS_LOADER.ensureStageAssets(st, G.mode);
+    const nowMs = Date.now();
+    if (typeof ASSETS_LOADER !== 'undefined' && st && st.bg && (!window.GAME_ASSETS || !window.GAME_ASSETS[st.bg]) && nowMs - (G._lastBgEnsureMs || 0) >= 2000) {
+      G._lastBgEnsureMs = nowMs;
+      ASSETS_LOADER.ensureStageAssets(st, G.mode);
+    }
   }
   (s.hz || []).forEach(hz => {
     const sx = hz.x - s.camX;
@@ -3925,6 +3929,11 @@ function render() {
   } else {
     ctx.fillStyle = '#121622';
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    const nowMs = Date.now();
+    if (typeof ASSETS_LOADER !== 'undefined' && st && st.bg && (!window.GAME_ASSETS || !window.GAME_ASSETS[st.bg]) && nowMs - (G._lastBgEnsureMs || 0) >= 2000) {
+      G._lastBgEnsureMs = nowMs;
+      ASSETS_LOADER.ensureStageAssets(st, G.mode);
+    }
   }
 
   const topGrad = ctx.createLinearGradient(0, 0, 0, 120);

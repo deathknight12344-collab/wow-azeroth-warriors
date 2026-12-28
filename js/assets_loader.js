@@ -8,6 +8,7 @@ const IMG_CACHE = {};
 function getImg(key) {
   if (!key) return null;
   const src = window.GAME_ASSETS && window.GAME_ASSETS[key];
+  if (typeof src !== 'string' || !src) return null;
   const cached = IMG_CACHE[key];
   if (cached) {
     if (cached.complete && cached.naturalWidth === 0 && !cached._retried && typeof src === 'string' && src && typeof Image !== 'undefined') {
@@ -115,7 +116,7 @@ const ASSETS_LOADER = {
     if (this.inflight[packDef.file]) return this.inflight[packDef.file];
 
     const url = ASSETS_BASE + '/packs/' + packDef.file + '?v=' + ASSET_VER;
-    const p = (typeof fetch === 'function' ? fetch(url) : Promise.reject(new Error('fetch unavailable')))
+    const doFetch = () => (typeof fetch === 'function' ? fetch(url) : Promise.reject(new Error('fetch unavailable')))
       .then((res) => {
         if (!res || !res.ok) {
           throw new Error('HTTP ' + (res ? res.status : 'ERR') + ' for ' + packDef.file);
@@ -136,7 +137,10 @@ const ASSETS_LOADER = {
         this.loadedPacks[packDef.file] = true;
         delete this.inflight[packDef.file];
         return true;
-      })
+      });
+
+    const p = doFetch()
+      .catch(() => new Promise((resolve) => setTimeout(resolve, 120)).then(doFetch))
       .catch(() => {
         delete this.inflight[packDef.file];
         return false;
@@ -203,12 +207,22 @@ const ASSETS_LOADER = {
 
   ensureStageAssets(st, mode) {
     const tasks = [];
-    const missingBg = !!(st && st.bg && !window.GAME_ASSETS[st.bg]);
+    const missingBg = !!(st && st.bg && (!window.GAME_ASSETS || !window.GAME_ASSETS[st.bg]));
+    if (missingBg) {
+      if (this.tier1aDone) {
+        this.tier1aDone = false;
+        delete this.loadedPacks['pack_wow_raids_stages_hd.json'];
+      }
+      if (this.tier1bDone) {
+        this.tier1bDone = false;
+        delete this.loadedPacks['pack_wow_raids_exp_stages_hd.json'];
+      }
+    }
     if (!this.tier1aDone) tasks.push(this.loadTier1A());
     const needsTier1B = (mode === 'bossrush') ||
       (st && st.id >= 11) ||
       missingBg ||
-      (st && st.boss && !window.GAME_ASSETS[st.boss + '_idle']);
+      (st && st.boss && (!window.GAME_ASSETS || !window.GAME_ASSETS[st.boss + '_idle']));
     if (needsTier1B && !this.tier1bDone) {
       tasks.push(this.loadTier1B(true));
     }

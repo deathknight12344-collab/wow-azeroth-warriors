@@ -1,7 +1,7 @@
 'use strict';
 
-const CACHE_NAME = 'wow-azeroth-warriors-v2.4.2';
-const APP_VER = '2.4.2';
+const CACHE_NAME = 'wow-azeroth-warriors-v2.4.3';
+const APP_VER = '2.4.3';
 const SCOPE_PATH = new URL('./', self.location.href).pathname;
 const CORE_ASSETS = [
   './',

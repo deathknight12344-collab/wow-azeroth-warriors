@@ -42,19 +42,19 @@ function runStaticChecks() {
   assert.strictEqual(manifest.background_color, '#0a0c12');
   assert.strictEqual(manifest.theme_color, '#0a0c12');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2, 'manifest.json must include icons array');
-  assert.ok(String(manifest.description || '').includes('v2.4.2'), 'manifest.json description must be synced to v2.4.2');
+  assert.ok(String(manifest.description || '').includes('v2.4.3'), 'manifest.json description must be synced to v2.4.3');
 
   // index.html & sw.js checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.4.2'), 'index.html must display BUILD v2.4.2 watermark');
+  assert.ok(html.includes('BUILD v2.4.3'), 'index.html must display BUILD v2.4.3 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
-  assert.ok(html.includes('sw.js?v=2.4.2'), 'index.html must register sw.js?v=2.4.2');
-  assert.ok(html.includes('css/style.css?v=2.4.2'), 'index.html must link css/style.css?v=2.4.2');
+  assert.ok(html.includes('sw.js?v=2.4.3'), 'index.html must register sw.js?v=2.4.3');
+  assert.ok(html.includes('css/style.css?v=2.4.3'), 'index.html must link css/style.css?v=2.4.3');
   for (const js of jsFiles) {
-    assert.ok(html.includes(`src="${js}?v=2.4.2"`), `index.html must load ${js} with ?v=2.4.2 cache-busting query`);
+    assert.ok(html.includes(`src="${js}?v=2.4.3"`), `index.html must load ${js} with ?v=2.4.3 cache-busting query`);
   }
   const swSrc = readText('sw.js');
-  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.4.2'"), 'sw.js must use v2.4.2 cache name');
+  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.4.3'"), 'sw.js must use v2.4.3 cache name');
   assert.ok(swSrc.includes('SCOPE_PATH'), 'sw.js must scope fetch interception to app SCOPE_PATH');
   assert.ok(swSrc.includes('/taojinke-assets/'), 'sw.js must explicitly exclude /taojinke-assets/ from interception');
   assert.ok(swSrc.includes("req.mode === 'navigate'"), 'sw.js catch fallback must only return index.html for navigate requests');
@@ -490,7 +490,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.4.2');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.4.3');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -1876,15 +1876,21 @@ async function runSmoke() {
     api.ASSETS_LOADER._tier1bPromise = null;
     api.STAGES.forEach(st => { delete sandbox.window.GAME_ASSETS[st.bg]; });
 
-    // First attempt: simulate HTTP 500 & unexpected text/html response
+    // First attempt: simulate HTTP 500 & unexpected text/html response (keep event loop alive for retry backoff)
     sandbox.fetch = async (url) => {
       if (String(url).includes('pack_wow_raids_stages_hd.json')) {
         return { ok: true, status: 200, headers: { get: () => 'text/html; charset=utf-8' }, json: async () => ({}) };
       }
       return { ok: false, status: 500, headers: { get: () => 'text/plain' }, json: async () => ({}) };
     };
-    const r1aFail = await api.ASSETS_LOADER.loadTier1A();
-    const r1bFail = await api.ASSETS_LOADER.loadTier1B(false);
+    const _retryKeepAlive = setTimeout(() => {}, 2000);
+    let r1aFail, r1bFail;
+    try {
+      r1aFail = await api.ASSETS_LOADER.loadTier1A();
+      r1bFail = await api.ASSETS_LOADER.loadTier1B(false);
+    } finally {
+      clearTimeout(_retryKeepAlive);
+    }
     assert.strictEqual(r1aFail, false, 'loadTier1A must return false when pack fetch fails or returns HTML');
     assert.strictEqual(r1bFail, false, 'loadTier1B must return false when pack fetch fails');
     assert.strictEqual(api.ASSETS_LOADER.tier1aDone, false, 'tier1aDone must remain false after failed load');
@@ -1927,13 +1933,57 @@ async function runSmoke() {
     sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
   }
 
+  // 42. v2.4.3 regression: Stage 2 missing bg recovery in render(), Tier 1B preload chaining & portrait HUD CSS
+  {
+    const uiSrc = readText('js/ui.js');
+    assert.ok(uiSrc.includes('ASSETS_LOADER.loadTier1B(false)'), 'bootApp() must chain silent loadTier1B(false) after loadTier1A()');
+
+    const cssSrc = readText('css/style.css');
+    const portraitIdx = cssSrc.indexOf('@media (orientation: portrait)');
+    assert.ok(portraitIdx !== -1, 'css/style.css must define @media (orientation: portrait)');
+    const portraitBlock = cssSrc.slice(portraitIdx, portraitIdx + 1000);
+    assert.ok(portraitBlock.includes('#battleHud #statusPills'), 'Portrait CSS must style #battleHud #statusPills');
+    assert.ok(portraitBlock.includes('position: relative'), 'Portrait CSS must place #battleHud #statusPills in relative flow');
+    assert.ok(portraitBlock.includes('flex-direction: row'), 'Portrait CSS must lay out #battleHud #statusPills horizontally with wrap');
+
+    // Stage 2 missing bg must trigger ensureStageAssets from render() (throttled to 2000ms)
+    const origEnsure = api.ASSETS_LOADER.ensureStageAssets;
+    const origAssets = Object.assign({}, sandbox.window.GAME_ASSETS);
+    const origStageIdx = api.G.stageIdx;
+    const origState = api.G.state;
+    const origLastEnsure = api.G._lastBgEnsureMs;
+    let ensureCalls = 0;
+    let lastStageId = null;
+    api.ASSETS_LOADER.ensureStageAssets = (st) => {
+      ensureCalls++;
+      lastStageId = st ? st.id : null;
+      return Promise.resolve(true);
+    };
+    delete sandbox.window.GAME_ASSETS.bg_wow_onyxia_lair;
+    api.G.stageIdx = 1; // Stage 2 (奧妮克希亞巢穴)
+    api.G.state = 'playing';
+    api.G._lastBgEnsureMs = 0;
+    api.render();
+    assert.strictEqual(ensureCalls, 1, 'render() must trigger ensureStageAssets when Stage 2 bg is missing');
+    assert.strictEqual(lastStageId, 2, 'render() must pass Stage 2 definition to ensureStageAssets');
+    api.render();
+    assert.strictEqual(ensureCalls, 1, 'render() must throttle ensureStageAssets calls within 2000ms');
+
+    // Restore
+    api.ASSETS_LOADER.ensureStageAssets = origEnsure;
+    sandbox.window.GAME_ASSETS = origAssets;
+    api.G.stageIdx = origStageIdx;
+    api.G.state = origState;
+    api.G._lastBgEnsureMs = origLastEnsure;
+  }
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed (v2.4.2: SW scope/taojinke-assets guard, asset loader retry & non-HTML check, paperdoll DOM/XSS/action regression, 20-stage bg render): 0 shadowBlur, PWA v2.4.2 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
+  console.log('✅ Smoke tests passed (v2.4.3: Stage 2 bg Tier1B preload, fetchPack retry, render() recovery & portrait HUD non-overlap): 0 shadowBlur, PWA v2.4.3 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
 }
 
 runSmoke().catch((err) => {

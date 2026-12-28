@@ -589,8 +589,12 @@ html, body {
 }
 @media (orientation: portrait) {
   #portraitNotice { display: block; }
-  #battleHud .hud-top { flex-wrap: wrap; gap: 4px; padding: 4px 6px; }
+  #battleHud .hud-top { position: relative; top: auto; left: auto; right: auto; flex-wrap: wrap; gap: 4px; padding: calc(24px + env(safe-area-inset-top)) 8px 4px 8px; }
   #battleHud .stage-banner { order: 3; width: 100%; text-align: center; font-size: 11px; }
+  #battleHud .boss-hud { position: relative; top: auto; left: auto; transform: none; width: min(540px, 94vw); margin: 4px auto 0; }
+  #battleHud #statusPills { position: relative; top: auto; left: auto; margin: 4px 8px 0; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+  #battleHud .status-pill { font-size: 10px; padding: 2px 7px; }
+  #battleHud #comboWrap { position: relative; top: auto; left: auto; margin: 4px 0 0 10px; }
   #joyZone { width: 112px; height: 112px; left: 10px; bottom: 14px; transform: scale(calc(0.92 * var(--touch-scale, 1))); transform-origin: left bottom; }
   .action-pad { transform: scale(calc(0.88 * var(--touch-scale, 1))); transform-origin: right bottom; right: 6px; bottom: 12px; }
 }

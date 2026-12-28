@@ -8,7 +8,7 @@
   "background_color": "#0a0c12",
   "theme_color": "#0a0c12",
   "lang": "zh-Hant",
-  "description": "魔獸經典團本 2.5D 橫向動作無雙遊戲 v2.4.2（RPG 刷寶紙娃娃 × 3D 立體地形障礙 × 20 關經典團本 × 8 大傳奇英雄 × WebRTC 雙人合作）",
+  "description": "魔獸經典團本 2.5D 橫向動作無雙遊戲 v2.4.3（RPG 刷寶紙娃娃 × 3D 立體地形障礙 × 20 關經典團本 × 8 大傳奇英雄 × WebRTC 雙人合作）",
   "icons": [
     {
       "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' fill='%230a0c12'/%3E%3Crect x='10' y='10' width='172' height='172' rx='28' fill='none' stroke='%23c89b3c' stroke-width='8'/%3E%3Cpath d='M96 32 L148 54 L140 112 C136 138 118 156 96 166 C74 156 56 138 52 112 L44 54 Z' fill='%231a2136' stroke='%23f5cc6c' stroke-width='7'/%3E%3Cpath d='M96 52 L106 86 L96 138 L86 86 Z' fill='%23f5cc6c'/%3E%3Crect x='74' y='88' width='44' height='10' rx='4' fill='%23fb923c'/%3E%3Ccircle cx='96' cy='50' r='8' fill='%23ffe066'/%3E%3C/svg%3E",

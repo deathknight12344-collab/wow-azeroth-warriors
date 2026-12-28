@@ -1729,10 +1729,13 @@ async function bootApp() {
   renderLobby();
   updateResumeBanner();
 
-  // Tier 1A 大廳背景靜默預載
+  // Tier 1A 大廳背景靜默預載，完成後接續靜默預載 Tier 1B（含第 2 關奧妮克希亞巢穴等 #45 團本長景）
   if (typeof ASSETS_LOADER !== 'undefined' && typeof ASSETS_LOADER.loadTier1A === 'function') {
     ASSETS_LOADER.loadTier1A().then(() => {
       if (G.state === 'lobby') renderLobby();
+      if (typeof ASSETS_LOADER.loadTier1B === 'function') {
+        ASSETS_LOADER.loadTier1B(false).catch(() => {});
+      }
     }).catch(() => {});
   }
 
