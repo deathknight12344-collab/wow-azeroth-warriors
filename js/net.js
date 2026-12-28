@@ -23,17 +23,29 @@ function copyTextSafe(txt) {
   return false;
 }
 
+// v2.3：集中管理 ICE 伺服器清單（STUN＋可選自訂 TURN 中繼擴充入口）
+const ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun3.l.google.com:19302' },
+  { urls: 'stun:stun4.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' }
+  // 可選：若跨電信商 NAT 穿透受限，可於下方取消註解填入自訂 TURN 中繼伺服器：
+  // {
+  //   urls: 'turn:your-turn-server.example.com:3478',
+  //   username: 'YOUR_TURN_USER',
+  //   credential: 'YOUR_TURN_PASSWORD'
+  // }
+];
+
 const ICE_CONFIG = {
   iceCandidatePoolSize: 4,
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun4.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' }
-  ]
+  iceServers: ICE_SERVERS
 };
+
+const PEER_CONNECT_TIMEOUT_MS = 10000;
+const PEER_TIMEOUT_MSG = '跨網 NAT 連線較慢，建議改連同一 Wi-Fi，或改用下方『零伺服器直連碼』';
 
 function switchCoopTab(tab) {
   const isDirect = (tab === 'direct');
@@ -48,6 +60,7 @@ function switchCoopTab(tab) {
 }
 
 const NET = {
+  ICE_SERVERS,
   role: 'solo', // 'solo' | 'host' | 'client'
   transport: 'none', // 'none' | 'peerjs' | 'webrtc'
   peer: null,
@@ -118,6 +131,15 @@ const NET = {
     }, 2500);
   },
 
+  _startPeerTimeout() {
+    if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
+    this.connectTimer = setTimeout(() => {
+      if (!this.connected && this.transport === 'peerjs') {
+        this.updateStatusUi(PEER_TIMEOUT_MSG, '#fbbf24');
+      }
+    }, PEER_CONNECT_TIMEOUT_MS);
+  },
+
   disconnect(silent) {
     this._clearTimers();
     try { if (this.conn) this.conn.close(); } catch (e) {}
@@ -140,6 +162,13 @@ const NET = {
     if (rc) rc.textContent = '尚未建立房間';
     const cp = document.getElementById('btnCopyRoom');
     if (cp) cp.disabled = true;
+    const sh = document.getElementById('btnShareRoom');
+    if (sh) sh.disabled = true;
+    const qrWrap = document.getElementById('hostQrWrap');
+    if (qrWrap) {
+      qrWrap.style.display = 'none';
+      if (qrWrap.classList) qrWrap.classList.remove('expanded');
+    }
     if (!silent) {
       this.updateStatusUi('目前模式：單人闖關（未連線）', 'var(--muted)');
       if (typeof renderLobby === 'function') renderLobby();
@@ -377,23 +406,45 @@ const NET = {
     this.transport = 'peerjs';
     this.roomCode = code;
     this.updateStatusUi('⏳ 正在建立合作房間 ' + code + '…', '#7dd3fc');
+    this._startPeerTimeout();
     try {
       const peer = new window.Peer('wow-ar-' + code, { debug: 0, secure: true, config: ICE_CONFIG });
       this.peer = peer;
       peer.on('open', () => {
+        if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
         const rc = document.getElementById('hostRoomCode');
         if (rc) rc.textContent = `房號：${code}`;
         const cp = document.getElementById('btnCopyRoom');
         if (cp) cp.disabled = false;
-        this.updateStatusUi(`📡 房間 ${code} 已建立！請隊友手機輸入 ${code} 加入`, '#ffe066');
+        const sh = document.getElementById('btnShareRoom');
+        if (sh) sh.disabled = false;
+        const qrWrap = document.getElementById('hostQrWrap');
+        if (qrWrap) {
+          qrWrap.style.display = 'flex';
+          if (qrWrap.classList) qrWrap.classList.remove('expanded');
+        }
+        const qrTag = document.getElementById('hostQrRoomTag');
+        if (qrTag) qrTag.textContent = `房號 ${code}`;
+        const qrHint = document.getElementById('hostQrHint');
+        if (qrHint) qrHint.textContent = '同桌好友直接用手機相機掃描即可一鍵進房';
+        const qrCanvas = document.getElementById('roomQrCanvas');
+        if (qrCanvas && typeof renderRoomQrToCanvas === 'function') {
+          try { renderRoomQrToCanvas(qrCanvas, buildRoomInviteUrl(code)); } catch (e) {}
+        }
+        this.updateStatusUi(`📡 房間 ${code} 已建立！請隊友掃碼或輸入 ${code} 加入`, '#ffe066');
         showToast(`📡 房間 ${code} 已建立！`);
       });
-      peer.on('connection', (conn) => this._bindPeerConn(conn, true));
+      peer.on('connection', (conn) => {
+        this._startPeerTimeout();
+        this._bindPeerConn(conn, true);
+      });
       peer.on('error', (err) => {
+        if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
         const t = err && err.type ? err.type : 'server-error';
         this.updateStatusUi(`❌ 房號伺服器被阻擋或忙碌（${t}），請改用「📋 零伺服器直連碼」！`, '#ff8787');
       });
     } catch (e) {
+      if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
       this.updateStatusUi('❌ 無法連接房號伺服器，請改用「📋 零伺服器直連碼」！', '#ff8787');
     }
   },
@@ -418,11 +469,7 @@ const NET = {
     this.transport = 'peerjs';
     this.roomCode = code;
     this.updateStatusUi('⏳ 正在連線至房間 ' + code + '…', '#7dd3fc');
-    this.connectTimer = setTimeout(() => {
-      if (!this.connected && this.role === 'client') {
-        this.updateStatusUi('⚠️ 連線逾時（NAT 防火牆或房號伺服器繁忙），建議雙方改用「📋 零伺服器直連碼」或連同一個 Wi-Fi！', '#ff8787');
-      }
-    }, 10000);
+    this._startPeerTimeout();
     try {
       const peer = new window.Peer(undefined, { debug: 0, secure: true, config: ICE_CONFIG });
       this.peer = peer;
@@ -431,10 +478,12 @@ const NET = {
         this._bindPeerConn(conn, false);
       });
       peer.on('error', (err) => {
+        if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
         const t = err && err.type ? err.type : 'server-error';
         this.updateStatusUi(`❌ 找不到房間 ${code}（${t}），建議改用「📋 零伺服器直連碼」！`, '#ff8787');
       });
     } catch (e) {
+      if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
       this.updateStatusUi('❌ 無法連線房號伺服器，請改用「📋 零伺服器直連碼」！', '#ff8787');
     }
   },
@@ -597,3 +646,364 @@ NET.checkUrlRoomParam = function () {
     return null;
   }
 };
+
+// ================= v2.3 零外部依賴純 JS QR Code 編碼器（Byte 模式 / EC-L / Version 2~6） =================
+const QR_VERSIONS = [
+  { version: 2, size: 25, totalData: 34, ecPerBlock: 10, blocks: 1, align: [6, 18] },
+  { version: 3, size: 29, totalData: 55, ecPerBlock: 15, blocks: 1, align: [6, 22] },
+  { version: 4, size: 33, totalData: 80, ecPerBlock: 20, blocks: 1, align: [6, 26] },
+  { version: 5, size: 37, totalData: 108, ecPerBlock: 26, blocks: 1, align: [6, 30] },
+  { version: 6, size: 41, totalData: 136, ecPerBlock: 18, blocks: 2, align: [6, 34] }
+];
+
+const QR_GF_EXP = new Uint8Array(512);
+const QR_GF_LOG = new Uint8Array(256);
+(function initQrGf() {
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    QR_GF_EXP[i] = x;
+    QR_GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+})();
+
+function qrGfMul(a, b) {
+  if (a === 0 || b === 0) return 0;
+  return QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]];
+}
+
+function qrRsGenPoly(ecCount) {
+  let poly = [1];
+  for (let i = 0; i < ecCount; i++) {
+    const next = new Array(poly.length + 1).fill(0);
+    const root = QR_GF_EXP[i];
+    for (let j = 0; j < poly.length; j++) {
+      next[j] ^= poly[j];
+      next[j + 1] ^= qrGfMul(poly[j], root);
+    }
+    poly = next;
+  }
+  return poly;
+}
+
+function qrRsComputeEc(dataBytes, ecCount) {
+  const gen = qrRsGenPoly(ecCount);
+  const rem = new Array(ecCount).fill(0);
+  for (let i = 0; i < dataBytes.length; i++) {
+    const factor = dataBytes[i] ^ rem.shift();
+    rem.push(0);
+    if (factor !== 0) {
+      for (let j = 0; j < ecCount; j++) {
+        rem[j] ^= qrGfMul(gen[j + 1], factor);
+      }
+    }
+  }
+  return rem;
+}
+
+function qrStringToBytes(str) {
+  const text = String(str || '');
+  if (typeof TextEncoder !== 'undefined') {
+    return Array.from(new TextEncoder().encode(text));
+  }
+  const utf8 = unescape(encodeURIComponent(text));
+  const out = new Array(utf8.length);
+  for (let i = 0; i < utf8.length; i++) out[i] = utf8.charCodeAt(i) & 0xff;
+  return out;
+}
+
+function qrBuildCodewords(bytes, spec) {
+  const bits = [];
+  const pushBits = (val, len) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1);
+  };
+  // Mode 0100 (Byte), 8-bit length (valid for V1..V9)
+  pushBits(0b0100, 4);
+  pushBits(bytes.length, 8);
+  for (let i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+  const maxBits = spec.totalData * 8;
+  const termLen = Math.min(4, maxBits - bits.length);
+  for (let i = 0; i < termLen; i++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+
+  const data = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let b = 0;
+    for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+    data.push(b);
+  }
+  const padBytes = [0xec, 0x11];
+  let pi = 0;
+  while (data.length < spec.totalData) {
+    data.push(padBytes[pi & 1]);
+    pi++;
+  }
+
+  // Split into equal blocks (V2-V5: 1 block, V6 EC-L: 2 blocks of 68 bytes)
+  const blockSize = Math.floor(spec.totalData / spec.blocks);
+  const dataBlocks = [];
+  const ecBlocks = [];
+  for (let b = 0; b < spec.blocks; b++) {
+    const slice = data.slice(b * blockSize, (b + 1) * blockSize);
+    dataBlocks.push(slice);
+    ecBlocks.push(qrRsComputeEc(slice, spec.ecPerBlock));
+  }
+
+  const interleaved = [];
+  for (let i = 0; i < blockSize; i++) {
+    for (let b = 0; b < spec.blocks; b++) interleaved.push(dataBlocks[b][i]);
+  }
+  for (let i = 0; i < spec.ecPerBlock; i++) {
+    for (let b = 0; b < spec.blocks; b++) interleaved.push(ecBlocks[b][i]);
+  }
+  return interleaved;
+}
+
+function qrComputeFormatBits(maskIdx) {
+  // EC Level L = 01
+  const data = (0b01 << 3) | (maskIdx & 7);
+  let d = data << 10;
+  const gen = 0x537;
+  for (let i = 14; i >= 10; i--) {
+    if ((d >>> i) & 1) d ^= gen << (i - 10);
+  }
+  return ((data << 10) | d) ^ 0x5412;
+}
+
+function qrApplyFormatBits(modules, size, maskIdx) {
+  const fmt = qrComputeFormatBits(maskIdx);
+  const bit = (idx) => Boolean((fmt >>> idx) & 1);
+  // Top-left around finder pattern
+  for (let i = 0; i <= 5; i++) modules[8][i] = bit(14 - i);
+  modules[8][7] = bit(8);
+  modules[8][8] = bit(7);
+  modules[7][8] = bit(6);
+  for (let i = 9; i <= 14; i++) modules[14 - i][8] = bit(14 - i);
+  // Bottom-left and top-right copies
+  for (let i = 0; i <= 6; i++) modules[size - 1 - i][8] = bit(14 - i);
+  for (let i = 7; i <= 14; i++) modules[8][size - 15 + i] = bit(14 - i);
+}
+
+function qrMaskBit(maskIdx, r, c) {
+  switch (maskIdx) {
+    case 0: return (r + c) % 2 === 0;
+    case 1: return r % 2 === 0;
+    case 2: return c % 3 === 0;
+    case 3: return (r + c) % 3 === 0;
+    case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+    case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+    case 7: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+    default: return false;
+  }
+}
+
+function qrPenaltyScore(modules, size) {
+  let score = 0;
+  // Rule 1: 5+ consecutive same-color modules in rows/cols
+  const runPenalty = (isRow) => {
+    for (let i = 0; i < size; i++) {
+      let prev = isRow ? modules[i][0] : modules[0][i];
+      let run = 1;
+      for (let j = 1; j < size; j++) {
+        const cur = isRow ? modules[i][j] : modules[j][i];
+        if (cur === prev) {
+          run++;
+        } else {
+          if (run >= 5) score += 3 + (run - 5);
+          prev = cur;
+          run = 1;
+        }
+      }
+      if (run >= 5) score += 3 + (run - 5);
+    }
+  };
+  runPenalty(true);
+  runPenalty(false);
+
+  // Rule 2: 2x2 blocks of same color
+  for (let r = 0; r < size - 1; r++) {
+    for (let c = 0; c < size - 1; c++) {
+      const v = modules[r][c];
+      if (v === modules[r][c + 1] && v === modules[r + 1][c] && v === modules[r + 1][c + 1]) {
+        score += 3;
+      }
+    }
+  }
+
+  // Rule 3: finder-like 1:1:3:1:1 patterns
+  const finderA = [true, false, true, true, true, false, true, false, false, false, false];
+  const finderB = [false, false, false, false, true, false, true, true, true, false, true];
+  const checkSeq = (isRow) => {
+    for (let i = 0; i < size; i++) {
+      for (let j = 0; j <= size - 11; j++) {
+        let matchA = true;
+        let matchB = true;
+        for (let k = 0; k < 11; k++) {
+          const val = isRow ? modules[i][j + k] : modules[j + k][i];
+          if (val !== finderA[k]) matchA = false;
+          if (val !== finderB[k]) matchB = false;
+          if (!matchA && !matchB) break;
+        }
+        if (matchA || matchB) score += 40;
+      }
+    }
+  };
+  checkSeq(true);
+  checkSeq(false);
+
+  // Rule 4: dark module ratio balance
+  let dark = 0;
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (modules[r][c]) dark++;
+    }
+  }
+  const total = size * size;
+  const pct = (dark * 100) / total;
+  score += Math.floor(Math.abs(pct - 50) / 5) * 10;
+  return score;
+}
+
+function encodeQrMatrix(text) {
+  const bytes = qrStringToBytes(text);
+  const spec = QR_VERSIONS.find((v) => bytes.length <= v.totalData - 2);
+  if (!spec) {
+    throw new Error('QR payload too long for Version 2~6 EC-L: ' + bytes.length + ' bytes');
+  }
+
+  const size = spec.size;
+  const modules = Array.from({ length: size }, () => new Array(size).fill(false));
+  const isFunc = Array.from({ length: size }, () => new Array(size).fill(false));
+
+  const setFunc = (r, c, val) => {
+    if (r < 0 || r >= size || c < 0 || c >= size) return;
+    modules[r][c] = Boolean(val);
+    isFunc[r][c] = true;
+  };
+
+  // Finder patterns + 1-module white separator
+  const placeFinder = (top, left) => {
+    for (let dr = -1; dr <= 7; dr++) {
+      for (let dc = -1; dc <= 7; dc++) {
+        const r = top + dr;
+        const c = left + dc;
+        if (r < 0 || r >= size || c < 0 || c >= size) continue;
+        const inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+        const isDark = inOuter && (
+          dr === 0 || dr === 6 || dc === 0 || dc === 6 ||
+          (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4)
+        );
+        setFunc(r, c, isDark);
+      }
+    }
+  };
+  placeFinder(0, 0);
+  placeFinder(0, size - 7);
+  placeFinder(size - 7, 0);
+
+  // Alignment patterns
+  const alignCoords = spec.align;
+  for (let i = 0; i < alignCoords.length; i++) {
+    for (let j = 0; j < alignCoords.length; j++) {
+      const ar = alignCoords[i];
+      const ac = alignCoords[j];
+      if (isFunc[ar][ac]) continue;
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) {
+          const dist = Math.max(Math.abs(dr), Math.abs(dc));
+          setFunc(ar + dr, ac + dc, dist === 2 || dist === 0);
+        }
+      }
+    }
+  }
+
+  // Timing patterns
+  for (let i = 8; i <= size - 9; i++) {
+    setFunc(6, i, i % 2 === 0);
+    setFunc(i, 6, i % 2 === 0);
+  }
+
+  // Dark module
+  setFunc(size - 8, 8, true);
+
+  // Reserve format info strips
+  for (let i = 0; i <= 8; i++) {
+    if (!isFunc[8][i]) setFunc(8, i, false);
+    if (!isFunc[i][8]) setFunc(i, 8, false);
+  }
+  for (let i = 0; i <= 7; i++) {
+    if (!isFunc[8][size - 1 - i]) setFunc(8, size - 1 - i, false);
+    if (i < 7 && !isFunc[size - 1 - i][8]) setFunc(size - 1 - i, 8, false);
+  }
+
+  // Zigzag placement of codewords
+  const codewords = qrBuildCodewords(bytes, spec);
+  let bitIdx = 0;
+  const totalBits = codewords.length * 8;
+  let upward = true;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let step = 0; step < size; step++) {
+      const r = upward ? (size - 1 - step) : step;
+      for (let k = 0; k < 2; k++) {
+        const c = right - k;
+        if (isFunc[r][c]) continue;
+        let bit = false;
+        if (bitIdx < totalBits) {
+          bit = Boolean((codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1);
+          bitIdx++;
+        }
+        modules[r][c] = bit;
+      }
+    }
+    upward = !upward;
+  }
+
+  // Select mask 0..7 with lowest penalty
+  let bestMask = 0;
+  let bestScore = Infinity;
+  let bestModules = modules;
+  for (let mask = 0; mask < 8; mask++) {
+    const candidate = modules.map((row, r) => row.map((val, c) => (
+      isFunc[r][c] ? val : (val !== qrMaskBit(mask, r, c))
+    )));
+    qrApplyFormatBits(candidate, size, mask);
+    const sc = qrPenaltyScore(candidate, size);
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestMask = mask;
+      bestModules = candidate;
+    }
+  }
+
+  return { version: spec.version, size, mask: bestMask, modules: bestModules };
+}
+
+function renderRoomQrToCanvas(canvas, url) {
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const qr = encodeQrMatrix(url);
+  const quiet = 4;
+  const totalModules = qr.size + quiet * 2;
+  const targetPx = Math.max(180, Number(canvas.width) || 220);
+  const scale = Math.max(2, Math.floor(targetPx / totalModules));
+  const dim = totalModules * scale;
+  canvas.width = dim;
+  canvas.height = dim;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, dim, dim);
+  ctx.fillStyle = '#000000';
+  for (let r = 0; r < qr.size; r++) {
+    for (let c = 0; c < qr.size; c++) {
+      if (qr.modules[r][c]) {
+        ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+      }
+    }
+  }
+  return { version: qr.version, size: qr.size, quiet, scale, width: dim, height: dim, modules: qr.modules };
+}

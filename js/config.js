@@ -90,7 +90,7 @@ const REAL_JUKEBOX_IDS = [
   'raid_sanctum', 'raid_scourge_boss1', 'boss_enrage', 'victory'
 ];
 
-const BUILD_VERSION = 'v2.2.2';
+const BUILD_VERSION = 'v2.3';
 
 // ================= v2.2 16 大魔王經典團本專屬機制映射表 =================
 const BOSS_MECHANICS = {
@@ -491,14 +491,15 @@ let _gearUidSeq = 1;
 const BAG_MAX_SIZE = 60;
 
 function getGearEffectiveStats(item) {
-  if (!item || !item.stats) return { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 };
+  if (!item || !item.stats) return { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0, armorPen: 0 };
   const enhMul = 1 + (item.enhance || 0) * 0.12;
   return {
     atk: Math.round((item.stats.atk || 0) * enhMul),
     hp: Math.round((item.stats.hp || 0) * enhMul),
     crit: Number(((item.stats.crit || 0) * enhMul).toFixed(4)),
     spd: Math.round((item.stats.spd || 0) * enhMul),
-    critDmg: Number(((item.stats.critDmg || 0) * enhMul).toFixed(3))
+    critDmg: Number(((item.stats.critDmg || 0) * enhMul).toFixed(3)),
+    armorPen: Math.round((item.stats.armorPen || 0) * enhMul)
   };
 }
 
@@ -579,6 +580,7 @@ function generateGearItem(opts) {
     setId,
     ilvl,
     enhance: 0,
+    locked: Boolean(o.locked),
     stats
   };
 }
@@ -592,7 +594,7 @@ function addGearToBag(item) {
   if (!Array.isArray(saveData.bag)) saveData.bag = [];
   if (saveData.bag.length >= BAG_MAX_SIZE) {
     // v2.2.1 滿包處理：①新掉落是藍白綠 → 直接分解新掉落；
-    // ②新掉落是史詩／傳說 → 分解背包內「戰力最低且未強化」的藍白綠裝；③都沒有 → 新掉落轉成強化石。皆顯示提示。
+    // ②新掉落是史詩／傳說 → 分解背包內「戰力最低、未強化且未鎖定」的藍白綠裝；③都沒有 → 新掉落轉成強化石。皆顯示提示。
     const newMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
     if (isLowRarityGear(item)) {
       saveData.enhanceStones = (saveData.enhanceStones || 0) + newMeta.salvageStones;
@@ -602,7 +604,7 @@ function addGearToBag(item) {
     }
     let lowIdx = -1, lowScore = Infinity;
     saveData.bag.forEach((it, idx) => {
-      if (isLowRarityGear(it) && !(it.enhance > 0)) {
+      if (isLowRarityGear(it) && !(it.enhance > 0) && !it.locked) {
         const sc = getGearPowerScore(it);
         if (sc < lowScore) { lowScore = sc; lowIdx = idx; }
       }
@@ -715,10 +717,66 @@ function enhanceGearItem(uid) {
   return { ok: true, item, cost };
 }
 
+function toggleGearLock(uid) {
+  const found = findGearByUid(uid);
+  if (!found || !found.item) return { ok: false, locked: false };
+  found.item.locked = !found.item.locked;
+  persistSave();
+  return { ok: true, item: found.item, locked: found.item.locked };
+}
+
+function compareGearStats(candidate, reference) {
+  const ref = arguments.length < 2
+    ? ((candidate && saveData.equipped) ? saveData.equipped[candidate.slot] : null)
+    : reference;
+  const cStats = getGearEffectiveStats(candidate);
+  const rStats = ref ? getGearEffectiveStats(ref) : { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0, armorPen: 0 };
+  const atk = cStats.atk - rStats.atk;
+  const hp = cStats.hp - rStats.hp;
+  const crit = Number((cStats.crit - rStats.crit).toFixed(4));
+  const armorPen = (cStats.armorPen || 0) - (rStats.armorPen || 0);
+  const spd = cStats.spd - rStats.spd;
+  const critDmg = Number((cStats.critDmg - rStats.critDmg).toFixed(3));
+  const power = getGearPowerScore(candidate) - (ref ? getGearPowerScore(ref) : 0);
+
+  const entries = [];
+  const pushNum = (key, label, diff) => {
+    if (!diff) return;
+    entries.push({
+      key,
+      label,
+      diff,
+      dir: diff > 0 ? 'up' : 'down',
+      text: diff > 0 ? `${label} +${diff} ▲` : `${label} ${diff} ▼`
+    });
+  };
+  const pushPct = (key, label, diff) => {
+    const pctVal = Number((diff * 100).toFixed(1));
+    if (!pctVal) return;
+    entries.push({
+      key,
+      label,
+      diff,
+      dir: pctVal > 0 ? 'up' : 'down',
+      text: pctVal > 0 ? `${label} +${pctVal}% ▲` : `${label} ${pctVal}% ▼`
+    });
+  };
+
+  pushNum('atk', 'ATK', atk);
+  pushNum('hp', 'HP', hp);
+  pushPct('crit', '暴擊', crit);
+  pushNum('armorPen', '破甲', armorPen);
+  pushNum('spd', '移速', spd);
+  pushPct('critDmg', '暴傷', critDmg);
+
+  return { isEmptySlot: !ref, atk, hp, crit, armorPen, spd, critDmg, power, entries };
+}
+
 function salvageSingleGear(uid) {
   if (!Array.isArray(saveData.bag)) return { ok: false, stones: 0 };
   const idx = saveData.bag.findIndex(it => it && it.uid === uid);
   if (idx < 0) return { ok: false, stones: 0 };
+  if (saveData.bag[idx].locked) return { ok: false, stones: 0, reason: '🔒 裝備已鎖定，請先解鎖再分解' };
   const item = saveData.bag.splice(idx, 1)[0];
   const meta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
   const stones = meta.salvageStones + (item.enhance || 0) * 3;
@@ -733,8 +791,8 @@ function salvageLowRarityGear() {
   let stones = 0;
   const kept = [];
   for (const item of saveData.bag) {
-    // v2.2.1：已強化（+1 以上）的裝備不會被一鍵分解
-    if (item && isLowRarityGear(item) && !(item.enhance > 0)) {
+    // v2.3：已強化（+1 以上）與已鎖定（locked === true）的裝備皆不會被一鍵分解
+    if (item && isLowRarityGear(item) && !(item.enhance > 0) && !item.locked) {
       const meta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
       stones += meta.salvageStones + (item.enhance || 0) * 3;
       count++;
@@ -887,9 +945,10 @@ function normalizeGearItem(it) {
     setId: (it.setId && typeof GEAR_SETS !== 'undefined' && GEAR_SETS[it.setId]) ? it.setId : null,
     ilvl: Math.floor(safeNum(it.ilvl, 1, 1, 9999)),
     enhance: Math.floor(safeNum(it.enhance, 0, 0, 10)),
+    locked: Boolean(it.locked),
     stats: {
       atk: safeNum(st.atk, 0, 0), hp: safeNum(st.hp, 0, 0), crit: safeNum(st.crit, 0, 0),
-      spd: safeNum(st.spd, 0, 0), critDmg: safeNum(st.critDmg, 0, 0)
+      spd: safeNum(st.spd, 0, 0), critDmg: safeNum(st.critDmg, 0, 0), armorPen: safeNum(st.armorPen, 0, 0)
     }
   };
 }

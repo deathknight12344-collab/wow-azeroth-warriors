@@ -45,15 +45,15 @@ function runStaticChecks() {
 
   // index.html & sw.js checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.2.2'), 'index.html must display BUILD v2.2.2 watermark');
+  assert.ok(html.includes('BUILD v2.3'), 'index.html must display BUILD v2.3 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
-  assert.ok(html.includes('sw.js'), 'index.html must register sw.js');
+  assert.ok(html.includes('sw.js?v=2.3'), 'index.html must register sw.js?v=2.3');
   assert.ok(html.includes('css/style.css'), 'index.html must link css/style.css');
   for (const js of jsFiles) {
-    assert.ok(html.includes(`src="${js}?v=2.2.2"`), `index.html must load ${js} with ?v=2.2.2 cache-busting query`);
+    assert.ok(html.includes(`src="${js}?v=2.3"`), `index.html must load ${js} with ?v=2.3 cache-busting query`);
   }
   const swSrc = readText('sw.js');
-  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.2.2'"), 'sw.js must use v2.2.2 cache name');
+  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.3'"), 'sw.js must use v2.3 cache name');
   assert.ok(swSrc.includes("cache: 'reload'"), 'sw.js install must fetch core assets with cache:reload to bypass HTTP cache');
   assert.ok(!swSrc.includes('cache.addAll'), 'sw.js must not use cache.addAll (stale HTTP-cache risk)');
   assert.ok(swSrc.includes('ignoreSearch'), 'sw.js offline fallback must ignore ?v= query');
@@ -481,7 +481,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.2.2');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.3');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -1207,13 +1207,205 @@ async function runSmoke() {
     assert.ok(avProj.active && Math.abs(avProj.iy) > 0.5 && avProj.wantDodge, 'AI must sidestep and dodge incoming projectile');
   }
 
+  // ================= v2.3 regression tests =================
+
+  // 29. QR Code pure-JS matrix encoding (V2-V6) & Canvas rendering with quiet zone + zoom toggle
+  {
+    const payloads = [
+      'https://a.io/?room=1234',
+      'https://deathknight12344-collab.github.io/wow-azeroth-warriors/?room=4829',
+      'https://deathknight12344-collab.github.io/wow-azeroth-warriors/?room=4829&openExternalBrowser=1',
+      'https://deathknight12344-collab.github.io/wow-azeroth-warriors/?room=9999&openExternalBrowser=1&pad=0123456789abcdef012345678'
+    ];
+    for (const url of payloads) {
+      const qr = api.encodeQrMatrix(url);
+      assert.ok(qr.version >= 2 && qr.version <= 6, `QR version must be in 2..6 for len=${url.length}`);
+      assert.strictEqual(qr.modules.length, qr.size, 'QR matrix must have size rows');
+      assert.ok(qr.modules.every((row) => Array.isArray(row) && row.length === qr.size && row.every((c) => typeof c === 'boolean')), 'QR matrix must be a square 2D boolean matrix');
+      // Verify top-left finder outer border is dark and inner 3x3 center is dark
+      assert.strictEqual(qr.modules[0][0], true);
+      assert.strictEqual(qr.modules[0][6], true);
+      assert.strictEqual(qr.modules[6][0], true);
+      assert.strictEqual(qr.modules[3][3], true);
+      // Verify dark module at (size - 8, 8)
+      assert.strictEqual(qr.modules[qr.size - 8][8], true);
+    }
+
+    const calls = [];
+    const spyCanvas = {
+      width: 220,
+      height: 220,
+      getContext() {
+        return {
+          fillStyle: '',
+          fillRect(x, y, w, h) {
+            calls.push({ fill: this.fillStyle, x, y, w, h });
+          }
+        };
+      }
+    };
+    const drawRes = api.renderRoomQrToCanvas(spyCanvas, payloads[1]);
+    assert.ok(drawRes && drawRes.quiet === 4, 'renderRoomQrToCanvas must use 4-module quiet zone');
+    assert.strictEqual(calls[0].fill, '#ffffff', 'First draw must paint white background');
+    assert.strictEqual(calls[0].x, 0);
+    assert.strictEqual(calls[0].y, 0);
+    assert.strictEqual(calls[0].w, drawRes.width);
+    const darkRects = calls.slice(1);
+    const expectedDark = drawRes.modules.reduce((acc, row) => acc + row.filter(Boolean).length, 0);
+    assert.strictEqual(darkRects.length, expectedDark, 'Must paint one black rect per dark QR module');
+    assert.ok(darkRects.every((r) => r.fill === '#000000' && r.x >= 4 * drawRes.scale && r.y >= 4 * drawRes.scale), 'All dark modules must stay inside 4-module quiet zone');
+
+    // Verify QR zoom toggle wiring on #roomQrCanvas
+    const qrWrap = mockDoc.getElementById('hostQrWrap');
+    const qrCanvasEl = mockDoc.getElementById('roomQrCanvas');
+    assert.ok(qrWrap && qrCanvasEl, 'hostQrWrap and roomQrCanvas must exist');
+    assert.strictEqual(qrWrap.classList.contains('expanded'), false);
+    qrCanvasEl.click();
+    assert.strictEqual(qrWrap.classList.contains('expanded'), true, 'Clicking roomQrCanvas must expand QR container');
+    qrCanvasEl.click();
+    assert.strictEqual(qrWrap.classList.contains('expanded'), false, 'Clicking roomQrCanvas again must restore QR container');
+
+    // Verify ICE_SERVERS and 10s timeout constant
+    assert.ok(Array.isArray(api.ICE_SERVERS) && api.ICE_SERVERS.length >= 6, 'ICE_SERVERS must list STUN servers');
+    assert.strictEqual(api.PEER_CONNECT_TIMEOUT_MS, 10000, 'PeerJS timeout must be 10 seconds');
+  }
+
+  // 30. Native Web Share invite fallback (no navigator.share) + share success/cancel + timeout hint text
+  {
+    const netSrc = readText('js/net.js');
+    assert.ok(netSrc.includes('跨網 NAT 連線較慢，建議改連同一 Wi-Fi，或改用下方『零伺服器直連碼』'), 'net.js must include 10s NAT timeout diagnostic message');
+
+    const origShare = sandboxNavigator.share;
+    const origClipboard = sandboxNavigator.clipboard;
+    let copied = '';
+    sandboxNavigator.clipboard = { writeText: (t) => { copied = String(t); return Promise.resolve(); } };
+    delete sandboxNavigator.share;
+    api.NET.roomCode = '4829';
+
+    const fbRes = await api.shareRoomInvite('4829');
+    assert.strictEqual(fbRes.ok, true);
+    assert.strictEqual(fbRes.method, 'clipboard', 'Must fall back to clipboard when navigator.share is unavailable');
+    assert.ok(copied.includes('?room=4829'), 'Fallback clipboard must copy room invite URL');
+    assert.strictEqual(mockDoc.getElementById('toastMsg').textContent, '已複製邀請網址，可直接貼到 LINE！');
+
+    // navigator.share success path
+    let sharedPayload = null;
+    sandboxNavigator.share = async (data) => { sharedPayload = data; };
+    const shRes = await api.shareRoomInvite('4829');
+    assert.strictEqual(shRes.ok, true);
+    assert.strictEqual(shRes.method, 'share');
+    assert.strictEqual(sharedPayload.title, '魔獸經典團本：艾澤拉斯無雙');
+    assert.ok(sharedPayload.text.includes('4829'));
+
+    // navigator.share AbortError (user cancelled) must not throw
+    sandboxNavigator.share = async () => { const err = new Error('cancelled'); err.name = 'AbortError'; throw err; };
+    const cancelRes = await api.shareRoomInvite('4829');
+    assert.strictEqual(cancelRes.ok, false);
+    assert.strictEqual(cancelRes.method, 'cancelled');
+
+    if (origShare === undefined) delete sandboxNavigator.share; else sandboxNavigator.share = origShare;
+    sandboxNavigator.clipboard = origClipboard;
+  }
+
+  // 31. RPG Gear Lock protection (single salvage, one-key salvage, full-bag auto-salvage, save/legacy compatibility)
+  {
+    const bagBackup = api.saveData.bag.slice();
+    const eqBackup = Object.assign({}, api.saveData.equipped);
+    const stonesBackup = api.saveData.enhanceStones;
+
+    const lockedCommon = api.generateGearItem({ stageId: 1, rarity: 'common', slot: 'weapon' });
+    const unlockedCommon = api.generateGearItem({ stageId: 1, rarity: 'common', slot: 'helm' });
+    assert.strictEqual(lockedCommon.locked, false, 'New gear must default to locked: false');
+    api.saveData.bag = [lockedCommon, unlockedCommon];
+
+    const t1 = api.toggleGearLock(lockedCommon.uid);
+    assert.strictEqual(t1.ok, true);
+    assert.strictEqual(t1.locked, true, 'toggleGearLock must lock gear');
+
+    // Single salvage must reject locked gear
+    const singleBlocked = api.salvageSingleGear(lockedCommon.uid);
+    assert.strictEqual(singleBlocked.ok, false, 'salvageSingleGear must refuse locked gear');
+    assert.ok(api.saveData.bag.some((it) => it.uid === lockedCommon.uid), 'Locked gear must remain in bag after single salvage attempt');
+
+    // One-key salvage must skip locked gear and salvage unlocked low-rarity gear
+    const batchRes = api.salvageLowRarityGear();
+    assert.strictEqual(batchRes.count, 1, 'salvageLowRarityGear must salvage only unlocked low-rarity item');
+    assert.ok(api.saveData.bag.some((it) => it.uid === lockedCommon.uid), 'Locked gear must survive one-key salvage');
+
+    // Full-bag auto-salvage must skip locked low-rarity item
+    api.saveData.bag = [];
+    const weakLocked = api.generateGearItem({ stageId: 1, rarity: 'common', slot: 'weapon' });
+    weakLocked.locked = true;
+    api.saveData.bag.push(weakLocked);
+    const weakUnlocked = api.generateGearItem({ stageId: 2, rarity: 'uncommon', slot: 'boots' });
+    api.saveData.bag.push(weakUnlocked);
+    while (api.saveData.bag.length < api.BAG_MAX_SIZE) {
+      api.saveData.bag.push(api.generateGearItem({ stageId: 5, rarity: 'epic', slot: 'armor' }));
+    }
+    const incomingEpic = api.generateGearItem({ stageId: 6, rarity: 'epic', slot: 'helm' });
+    const added = api.addGearToBag(incomingEpic);
+    assert.strictEqual(added.uid, incomingEpic.uid);
+    assert.ok(api.saveData.bag.some((it) => it.uid === weakLocked.uid), 'Locked weak gear must be skipped by full-bag auto-salvage');
+    assert.ok(!api.saveData.bag.some((it) => it.uid === weakUnlocked.uid), 'Unlocked low-rarity gear should be evicted instead');
+
+    // Legacy normalization compatibility
+    const oldItem = api.normalizeGearItem({ uid: 'leg_1', rarity: 'rare', slot: 'weapon', stats: { atk: 10 } });
+    assert.strictEqual(oldItem.locked, false, 'Legacy item without locked field must normalize to locked: false');
+    const savedLocked = api.normalizeGearItem({ uid: 'leg_2', rarity: 'rare', slot: 'weapon', locked: true, stats: { atk: 10, armorPen: 5 } });
+    assert.strictEqual(savedLocked.locked, true, 'Locked flag must persist through normalizeGearItem');
+    assert.strictEqual(savedLocked.stats.armorPen, 5, 'armorPen must persist through normalizeGearItem');
+
+    api.saveData.bag = bagBackup;
+    api.saveData.equipped = eqBackup;
+    api.saveData.enhanceStones = stonesBackup;
+  }
+
+  // 32. Gear Stat Comparison (empty slot vs equipped slot) & renderGearTab sanity
+  {
+    const eqBackup = Object.assign({}, api.saveData.equipped);
+    const bagBackup = api.saveData.bag.slice();
+
+    const baseWeapon = {
+      uid: 'cmp_base', name: '基礎長劍', slot: 'weapon', rarity: 'rare', enhance: 0, locked: false, ilvl: 10,
+      stats: { atk: 20, hp: 100, crit: 0.05, spd: 0, critDmg: 0.1, armorPen: 8 }
+    };
+    const newWeapon = {
+      uid: 'cmp_new', name: '新式巨劍', slot: 'weapon', rarity: 'epic', enhance: 0, locked: true, ilvl: 15,
+      stats: { atk: 32, hp: 60, crit: 0.05, spd: 10, critDmg: 0.1, armorPen: 12 }
+    };
+
+    // Empty slot: all non-zero stats must be positive (+N ▲)
+    const emptyCmp = api.compareGearStats(newWeapon, null);
+    assert.strictEqual(emptyCmp.isEmptySlot, true);
+    assert.ok(emptyCmp.entries.length > 0 && emptyCmp.entries.every((e) => e.dir === 'up' && e.text.includes('+') && e.text.includes('▲')), 'Empty slot diff must mark all stats green +N ▲');
+
+    // Equipped slot: mixed positive/negative, equal stats omitted
+    const eqCmp = api.compareGearStats(newWeapon, baseWeapon);
+    assert.strictEqual(eqCmp.isEmptySlot, false);
+    assert.strictEqual(eqCmp.atk, 12);
+    assert.strictEqual(eqCmp.hp, -40);
+    assert.strictEqual(eqCmp.armorPen, 4);
+    assert.strictEqual(eqCmp.spd, 10);
+    assert.ok(eqCmp.entries.some((e) => e.key === 'atk' && e.dir === 'up' && e.text === 'ATK +12 ▲'));
+    assert.ok(eqCmp.entries.some((e) => e.key === 'hp' && e.dir === 'down' && e.text === 'HP -40 ▼'));
+    assert.ok(eqCmp.entries.some((e) => e.key === 'armorPen' && e.dir === 'up' && e.text === '破甲 +4 ▲'));
+    assert.ok(!eqCmp.entries.some((e) => e.key === 'crit'), 'Equal stats must be omitted from diff entries');
+
+    api.saveData.equipped.weapon = baseWeapon;
+    api.saveData.bag = [newWeapon];
+    api.renderGearTab();
+
+    api.saveData.equipped = eqBackup;
+    api.saveData.bag = bagBackup;
+  }
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed (v2.2.2 batch 2: snapshot bm/ob/overlays, client resonance decay, disconnect recovery, AI hazard avoidance, dodge revive interrupt): 0 forbidden blur calls, PWA v2.2 SW/icons, portrait CSS, 5 tabs, 8/8 MP3s, ?room=4829, RPG gear/sets/level/quests, 3D WALL SLAM, 16 boss mechanics, coop 2.5s revive/resonance/MVP, random encounters!');
+  console.log('✅ Smoke tests passed (v2.3: QR code V2-V6 + canvas quiet zone, share invite fallback, ICE_SERVERS/10s timeout, RPG gear lock & stat diff, plus all v2.2.2 checks): 0 shadowBlur, PWA v2.3 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
 }
 
 runSmoke().catch((err) => {

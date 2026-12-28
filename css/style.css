@@ -1137,3 +1137,116 @@ html, body {
     padding: 5px 7px;
   }
 }
+
+/* ================= v2.3 Room QR Code, Gear Lock & Stat Diff ================= */
+.room-qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(8, 12, 20, 0.88);
+  border: 1.5px solid rgba(245, 204, 108, 0.55);
+  width: 100%;
+}
+.room-qr-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--gold);
+}
+.room-qr-code-tag {
+  font-size: 11px;
+  font-weight: 900;
+  color: #161006;
+  background: #ffe066;
+  padding: 1px 7px;
+  border-radius: 999px;
+  letter-spacing: 0.5px;
+}
+.room-qr-canvas {
+  width: 152px;
+  height: 152px;
+  background: #ffffff;
+  border-radius: 8px;
+  border: 2px solid #ffffff;
+  cursor: pointer;
+  image-rendering: pixelated;
+  transition: width 0.18s ease, height 0.18s ease;
+}
+.room-qr-wrap.expanded {
+  grid-column: 1 / -1;
+  padding: 14px;
+}
+.room-qr-wrap.expanded .room-qr-canvas {
+  width: min(100%, 340px);
+  height: auto;
+  aspect-ratio: 1 / 1;
+}
+.room-qr-hint {
+  font-size: 10px;
+  color: var(--muted);
+  text-align: center;
+}
+.gear-lock-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(10, 14, 24, 0.85);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 1px 5px;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.gear-lock-btn.locked {
+  border-color: #ffd43b;
+  background: rgba(245, 204, 108, 0.22);
+  color: #ffe066;
+}
+.gear-slot-card.is-locked,
+.gear-item-card.is-locked {
+  background-image: linear-gradient(135deg, rgba(255, 212, 59, 0.10), transparent 45%);
+}
+.gear-bag-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.gear-bag-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  align-items: center;
+}
+.gear-bag-actions .btn {
+  flex: 1;
+}
+.stat-diff-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  font-size: 10px;
+  font-weight: 800;
+  margin-top: 2px;
+}
+.stat-diff-up {
+  color: #4ade80;
+}
+.stat-diff-down {
+  color: #f87171;
+}
+.stat-diff-same {
+  color: var(--muted);
+}
+

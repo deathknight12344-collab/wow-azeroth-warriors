@@ -635,6 +635,16 @@ function renderGearTab() {
     return parts.join(' ');
   };
 
+  const formatGearDiffHtml = (item, ref) => {
+    const cmp = compareGearStats(item, ref);
+    if (!cmp.entries || cmp.entries.length === 0) {
+      return '<span class="stat-diff-same">屬性持平</span>';
+    }
+    return cmp.entries.map(e => (
+      `<span class="${e.dir === 'up' ? 'stat-diff-up' : 'stat-diff-down'}">${e.text}</span>`
+    )).join('');
+  };
+
   const renderSlotCol = (containerId, side) => {
     const wrap = document.getElementById(containerId);
     if (!wrap) return;
@@ -642,16 +652,29 @@ function renderGearTab() {
     GEAR_SLOTS.filter(s => s.side === side).forEach(s => {
       const item = saveData.equipped && saveData.equipped[s.id];
       const card = document.createElement('div');
-      card.className = 'gear-slot-card' + (item && selectedGearUid === item.uid ? ' selected' : '');
+      card.className = 'gear-slot-card' + (item && selectedGearUid === item.uid ? ' selected' : '') + (item && item.locked ? ' is-locked' : '');
       if (item) {
         const rMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
         card.style.borderColor = rMeta.color;
         const setTag = item.setId && GEAR_SETS[item.setId] ? ` [${GEAR_SETS[item.setId].name.slice(0, 2)}]` : '';
         card.innerHTML = `
           <div class="gear-slot-label"><span>${s.icon} ${s.name}</span><span style="color:${rMeta.color};">${rMeta.name}</span></div>
-          <div class="gear-slot-name" style="color:${rMeta.color};">${item.name}${item.enhance ? ` +${item.enhance}` : ''}${setTag}</div>
+          <div class="gear-slot-name" style="color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${item.name}${item.enhance ? ` +${item.enhance}` : ''}${setTag}</div>
           <div class="gear-slot-stat">${formatStatShort(item)}</div>
         `;
+        const lockBtn = document.createElement('button');
+        lockBtn.className = 'gear-lock-btn' + (item.locked ? ' locked' : '');
+        lockBtn.textContent = item.locked ? '🔒' : '🔓';
+        lockBtn.title = item.locked ? '已鎖定（點擊解鎖）' : '未鎖定（點擊鎖定保護）';
+        lockBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const res = toggleGearLock(item.uid);
+          if (res.ok) {
+            showToast(res.locked ? `🔒 已鎖定【${item.name}】` : `🔓 已解鎖【${item.name}】`);
+            renderGearTab();
+          }
+        });
+        card.appendChild(lockBtn);
         card.addEventListener('click', () => {
           selectedGearUid = item.uid;
           renderGearTab();
@@ -708,21 +731,38 @@ function renderGearTab() {
   if (inspEl) {
     const found = selectedGearUid ? findGearByUid(selectedGearUid) : null;
     if (!found || !found.item) {
-      inspEl.innerHTML = '<div style="font-size:12px;color:var(--muted);">點選上方 6 格紙娃娃裝備槽或下方背包裝備，即可檢視屬性、穿戴替換、鐵匠鋪強化（+1～+10）或分解換強化石。</div>';
+      inspEl.innerHTML = '<div style="font-size:12px;color:var(--muted);">點選上方 6 格紙娃娃裝備槽或下方背包裝備，即可檢視屬性比對、穿戴替換、鎖定保護、鐵匠鋪強化（+1～+10）或分解換強化石。</div>';
     } else {
       const item = found.item;
       const rMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
       const cost = getEnhanceCost(item);
       const isMax = (item.enhance || 0) >= 10;
       const setLabel = item.setId && GEAR_SETS[item.setId] ? `｜套裝：${GEAR_SETS[item.setId].name}` : '';
+      const eqRef = (!found.isEquipped && saveData.equipped) ? saveData.equipped[item.slot] : null;
+      const cmpBlock = !found.isEquipped
+        ? `<div class="stat-diff-row"><span style="color:var(--muted);">比對${eqRef ? `【${eqRef.name}】` : '（目前空槽）'}：</span>${formatGearDiffHtml(item, eqRef)}</div>`
+        : '';
       inspEl.innerHTML = '';
       const infoDiv = document.createElement('div');
       infoDiv.innerHTML = `
-        <div style="font-size:13px;font-weight:900;color:${rMeta.color};">${rMeta.name}・${item.name}${item.enhance ? ` +${item.enhance}` : ''} <span style="font-size:11px;color:var(--muted);">iLv.${item.ilvl}${setLabel}</span></div>
+        <div style="font-size:13px;font-weight:900;color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${rMeta.name}・${item.name}${item.enhance ? ` +${item.enhance}` : ''} <span style="font-size:11px;color:var(--muted);">iLv.${item.ilvl}${setLabel}</span></div>
         <div style="font-size:11px;color:var(--text);margin-top:2px;">${formatStatShort(item)}｜戰力 <b>${getGearPowerScore(item)}</b></div>
+        ${cmpBlock}
       `;
       const actDiv = document.createElement('div');
       actDiv.className = 'gear-inspector-actions';
+
+      const btnLock = document.createElement('button');
+      btnLock.className = 'btn btn-sm gear-lock-btn' + (item.locked ? ' locked' : '');
+      btnLock.textContent = item.locked ? '🔒 已鎖定' : '🔓 鎖定';
+      btnLock.addEventListener('click', () => {
+        const res = toggleGearLock(item.uid);
+        if (res.ok) {
+          showToast(res.locked ? `🔒 已鎖定【${item.name}】，不會被分解！` : `🔓 已解鎖【${item.name}】`);
+          renderGearTab();
+        }
+      });
+      actDiv.appendChild(btnLock);
 
       if (!found.isEquipped) {
         const btnEq = document.createElement('button');
@@ -770,13 +810,18 @@ function renderGearTab() {
       if (!found.isEquipped) {
         const btnSal = document.createElement('button');
         btnSal.className = 'btn btn-sm btn-danger';
-        btnSal.textContent = `♻️ 分解 (+${rMeta.salvageStones + (item.enhance || 0) * 3}石)`;
+        btnSal.disabled = !!item.locked;
+        btnSal.textContent = item.locked
+          ? '🔒 已鎖定（不可分解）'
+          : `♻️ 分解 (+${rMeta.salvageStones + (item.enhance || 0) * 3}石)`;
         btnSal.addEventListener('click', () => {
           const r = salvageSingleGear(item.uid);
           if (r.ok) {
             selectedGearUid = null;
             showToast(`♻️ 已分解獲得 ${r.stones} 顆強化石`);
             renderLobby();
+          } else if (r.reason) {
+            showToast(r.reason);
           }
         });
         actDiv.appendChild(btnSal);
@@ -797,20 +842,37 @@ function renderGearTab() {
       sorted.forEach(item => {
         const rMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
         const slotMeta = GEAR_SLOTS.find(s => s.id === item.slot) || GEAR_SLOTS[0];
+        const eqRef = saveData.equipped ? saveData.equipped[item.slot] : null;
         const card = document.createElement('div');
-        card.className = 'gear-item-card' + (selectedGearUid === item.uid ? ' selected' : '');
+        card.className = 'gear-item-card' + (selectedGearUid === item.uid ? ' selected' : '') + (item.locked ? ' is-locked' : '');
         card.style.borderColor = rMeta.color;
         card.innerHTML = `
-          <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted);">
+          <div class="gear-bag-card-top">
             <span>${slotMeta.icon} ${slotMeta.name}</span>
             <span style="color:${rMeta.color};font-weight:800;">${rMeta.name}</span>
           </div>
-          <div style="font-size:12px;font-weight:900;color:${rMeta.color};">${item.name}${item.enhance ? ` +${item.enhance}` : ''}</div>
+          <div style="font-size:12px;font-weight:900;color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${item.name}${item.enhance ? ` +${item.enhance}` : ''}</div>
           <div style="font-size:10px;color:var(--text);">${formatStatShort(item)}</div>
+          <div class="stat-diff-row">${formatGearDiffHtml(item, eqRef)}</div>
         `;
+        const bagActs = document.createElement('div');
+        bagActs.className = 'gear-bag-actions';
+
+        const lockBtn = document.createElement('button');
+        lockBtn.className = 'gear-lock-btn' + (item.locked ? ' locked' : '');
+        lockBtn.textContent = item.locked ? '🔒' : '🔓';
+        lockBtn.title = item.locked ? '已鎖定（點擊解鎖）' : '未鎖定（點擊鎖定保護）';
+        lockBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const res = toggleGearLock(item.uid);
+          if (res.ok) {
+            showToast(res.locked ? `🔒 已鎖定【${item.name}】` : `🔓 已解鎖【${item.name}】`);
+            renderGearTab();
+          }
+        });
+
         const quickBtn = document.createElement('button');
         quickBtn.className = 'btn btn-sm btn-primary';
-        quickBtn.style.marginTop = '4px';
         quickBtn.textContent = '穿戴';
         quickBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -821,7 +883,10 @@ function renderGearTab() {
             renderLobby();
           }
         });
-        card.appendChild(quickBtn);
+
+        bagActs.appendChild(quickBtn);
+        bagActs.appendChild(lockBtn);
+        card.appendChild(bagActs);
         card.addEventListener('click', () => {
           selectedGearUid = item.uid;
           renderGearTab();
@@ -1127,6 +1192,18 @@ function bindEvents() {
     copyTextSafe(inviteUrl);
     showToast(`📋 已複製雙人邀請連結（房號 ${NET.roomCode}）！`);
   });
+  const btnShareRoom = document.getElementById('btnShareRoom');
+  if (btnShareRoom) btnShareRoom.addEventListener('click', () => {
+    shareRoomInvite(NET.roomCode);
+  });
+  const roomQrCanvas = document.getElementById('roomQrCanvas');
+  if (roomQrCanvas) roomQrCanvas.addEventListener('click', () => {
+    const qrWrap = document.getElementById('hostQrWrap');
+    const qrHint = document.getElementById('hostQrHint');
+    if (!qrWrap) return;
+    const expanded = qrWrap.classList.toggle('expanded');
+    if (qrHint) qrHint.textContent = expanded ? '點擊 QR Code 還原大小' : '同桌好友直接用手機相機掃描即可一鍵進房';
+  });
   const bTabDir = document.getElementById('netTabDirectBtn');
   if (bTabDir) bTabDir.addEventListener('click', () => switchCoopTab('direct'));
   const bTabRm = document.getElementById('netTabRoomBtn');
@@ -1232,13 +1309,17 @@ function bindEvents() {
   const btnSalLow = document.getElementById('btnSalvageLow');
   if (btnSalLow) {
     btnSalLow.addEventListener('click', () => {
-      const cands = (saveData.bag || []).filter(it => isLowRarityGear(it) && !(it.enhance > 0));
+      const cands = (saveData.bag || []).filter(it => isLowRarityGear(it) && !(it.enhance > 0) && !it.locked);
       const keptEnh = (saveData.bag || []).filter(it => isLowRarityGear(it) && it.enhance > 0).length;
+      const keptLocked = (saveData.bag || []).filter(it => isLowRarityGear(it) && it.locked && !(it.enhance > 0)).length;
       if (cands.length === 0) {
-        showToast(keptEnh > 0 ? `背包內無可分解的未強化藍白綠裝（${keptEnh} 件已強化裝備已保留）` : '背包內無可分解的藍白綠裝（已保留史詩／傳說）');
+        const extra = [];
+        if (keptEnh > 0) extra.push(`${keptEnh} 件已強化`);
+        if (keptLocked > 0) extra.push(`${keptLocked} 件已鎖定`);
+        showToast(extra.length > 0 ? `背包內無可分解的未強化／未鎖定藍白綠裝（已保留 ${extra.join('、')}）` : '背包內無可分解的藍白綠裝（已保留史詩／傳說）');
         return;
       }
-      const okGo = (typeof confirm === 'function') ? confirm(`♻️ 確定要分解 ${cands.length} 件未強化的藍／白／綠裝嗎？\n（史詩／傳說與已強化 +N 裝備不會被分解，此動作無法復原）`) : true;
+      const okGo = (typeof confirm === 'function') ? confirm(`♻️ 確定要分解 ${cands.length} 件未強化且未鎖定的藍／白／綠裝嗎？\n（史詩／傳說、已強化 +N 與已鎖定 🔒 裝備不會被分解，此動作無法復原）`) : true;
       if (!okGo) return;
       const res = salvageLowRarityGear();
       if (res.count > 0) {
@@ -1246,11 +1327,36 @@ function bindEvents() {
         selectedGearUid = null;
         showToast(`♻️ 已分解 ${res.count} 件藍白綠裝，獲得 ${res.stones} 顆強化石！`);
       } else {
-        showToast('背包內無可分解的藍白綠裝（已保留史詩／傳說）');
+        showToast('背包內無可分解的藍白綠裝（已保留史詩／傳說／已鎖定）');
       }
       renderLobby();
     });
   }
+}
+
+async function shareRoomInvite(code) {
+  const roomCode = String(code || (typeof NET !== 'undefined' ? NET.roomCode : '') || '').replace(/\D/g, '').slice(0, 4);
+  const inviteUrl = (typeof buildRoomInviteUrl === 'function') ? buildRoomInviteUrl(roomCode) : '';
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: '魔獸經典團本：艾澤拉斯無雙',
+        text: `快來一起打團本！房號：${roomCode}`,
+        url: inviteUrl
+      });
+      return { ok: true, method: 'share', url: inviteUrl };
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        return { ok: false, method: 'cancelled', url: inviteUrl };
+      }
+      copyTextSafe(inviteUrl);
+      showToast('已複製邀請網址，可直接貼到 LINE！');
+      return { ok: true, method: 'clipboard_fallback', url: inviteUrl };
+    }
+  }
+  copyTextSafe(inviteUrl);
+  showToast('已複製邀請網址，可直接貼到 LINE！');
+  return { ok: true, method: 'clipboard', url: inviteUrl };
 }
 
 
@@ -1390,6 +1496,9 @@ if (typeof window !== 'undefined') {
     isPointInSolidObstacle, findFreeSpawnSpot, loadSave, normalizeGearItem, STORAGE_KEY, SAVE_VERSION,
     finishRun, togglePause, isLowRarityGear, BAG_MAX_SIZE,
     // v2.2.2
-    buildHostSnapshot, updateClientHudDom, handleCoopDisconnect, computeAiHazardAvoidance, drawResonanceAndFlashOverlay
+    buildHostSnapshot, updateClientHudDom, handleCoopDisconnect, computeAiHazardAvoidance, drawResonanceAndFlashOverlay,
+    // v2.3
+    ICE_SERVERS, PEER_CONNECT_TIMEOUT_MS, encodeQrMatrix, renderRoomQrToCanvas,
+    shareRoomInvite, toggleGearLock, compareGearStats
   };
 }
