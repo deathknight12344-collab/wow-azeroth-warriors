@@ -1,12 +1,12 @@
 'use strict';
 
-const CACHE_NAME = 'wow-azeroth-warriors-v2.4';
-const APP_VER = '2.4';
+const CACHE_NAME = 'wow-azeroth-warriors-v2.4.1';
+const APP_VER = '2.4.1';
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './css/style.css',
+  './css/style.css?v=' + APP_VER,
   './js/config.js?v=' + APP_VER,
   './js/assets_loader.js?v=' + APP_VER,
   './js/audio.js?v=' + APP_VER,

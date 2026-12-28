@@ -42,18 +42,19 @@ function runStaticChecks() {
   assert.strictEqual(manifest.background_color, '#0a0c12');
   assert.strictEqual(manifest.theme_color, '#0a0c12');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2, 'manifest.json must include icons array');
+  assert.ok(String(manifest.description || '').includes('v2.4.1'), 'manifest.json description must be synced to v2.4.1');
 
   // index.html & sw.js checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.4'), 'index.html must display BUILD v2.4 watermark');
+  assert.ok(html.includes('BUILD v2.4.1'), 'index.html must display BUILD v2.4.1 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
-  assert.ok(html.includes('sw.js?v=2.4'), 'index.html must register sw.js?v=2.4');
-  assert.ok(html.includes('css/style.css'), 'index.html must link css/style.css');
+  assert.ok(html.includes('sw.js?v=2.4.1'), 'index.html must register sw.js?v=2.4.1');
+  assert.ok(html.includes('css/style.css?v=2.4.1'), 'index.html must link css/style.css?v=2.4.1');
   for (const js of jsFiles) {
-    assert.ok(html.includes(`src="${js}?v=2.4"`), `index.html must load ${js} with ?v=2.4 cache-busting query`);
+    assert.ok(html.includes(`src="${js}?v=2.4.1"`), `index.html must load ${js} with ?v=2.4.1 cache-busting query`);
   }
   const swSrc = readText('sw.js');
-  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.4'"), 'sw.js must use v2.4 cache name');
+  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.4.1'"), 'sw.js must use v2.4.1 cache name');
   assert.ok(swSrc.includes("cache: 'reload'"), 'sw.js install must fetch core assets with cache:reload to bypass HTTP cache');
   assert.ok(!swSrc.includes('cache.addAll'), 'sw.js must not use cache.addAll (stale HTTP-cache risk)');
   assert.ok(swSrc.includes('ignoreSearch'), 'sw.js offline fallback must ignore ?v= query');
@@ -486,7 +487,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.4');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.4.1');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -1591,13 +1592,230 @@ async function runSmoke() {
     api.updateUserSettings({ impactFeedback: true, touchScale: 100, touchOpacity: 85 });
   }
 
+  // ================= v2.4.1 regression tests =================
+
+  // 37. P1-1: Full bag blocks unequip + normalizeSaveObject preserves locked/enhanced/high-rarity items
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    api.saveData.bag = Array.from({ length: api.BAG_MAX_SIZE }, (_, i) => ({
+      uid: `full_${i}`, name: `普通裝備${i}`, slot: 'boots', rarity: 'common',
+      setId: null, ilvl: 10, enhance: 0, locked: false,
+      stats: { atk: 1, hp: 5, crit: 0, spd: 1, critDmg: 0, armorPen: 0 }
+    }));
+    const legWep = {
+      uid: 'keep_leg_wep', name: '守護者之刃', slot: 'weapon', rarity: 'legendary',
+      setId: 'judgement', ilvl: 80, enhance: 5, locked: true,
+      stats: { atk: 90, hp: 0, crit: 0.08, spd: 0, critDmg: 0.2, armorPen: 10 }
+    };
+    api.saveData.equipped.weapon = legWep;
+    assert.strictEqual(api.unequipGearSlot('weapon'), false, 'Unequipping into a full bag must be blocked');
+    assert.strictEqual(api.saveData.equipped.weapon.uid, 'keep_leg_wep', 'Equipped item must stay equipped when blocked');
+    assert.strictEqual(api.saveData.bag.length, api.BAG_MAX_SIZE, 'Bag length must remain at BAG_MAX_SIZE');
+
+    const overflowBag = Array.from({ length: 62 }, (_, i) => ({
+      uid: `ov_common_${i}`, name: `一般裝${i}`, slot: 'boots', rarity: 'common',
+      setId: null, ilvl: 5, enhance: 0, locked: false,
+      stats: { atk: 1, hp: 1, crit: 0, spd: 0, critDmg: 0, armorPen: 0 }
+    }));
+    overflowBag.push(
+      {
+        uid: 'ov_locked_tail', name: '鎖定普通裝', slot: 'helm', rarity: 'common',
+        setId: null, ilvl: 5, enhance: 0, locked: true,
+        stats: { atk: 1, hp: 1, crit: 0, spd: 0, critDmg: 0, armorPen: 0 }
+      },
+      {
+        uid: 'ov_enh_tail', name: '強化優良裝', slot: 'gloves', rarity: 'uncommon',
+        setId: null, ilvl: 10, enhance: 3, locked: false,
+        stats: { atk: 5, hp: 5, crit: 0, spd: 0, critDmg: 0, armorPen: 0 }
+      },
+      {
+        uid: 'ov_leg_tail', name: '傳說尾裝', slot: 'weapon', rarity: 'legendary',
+        setId: null, ilvl: 60, enhance: 0, locked: false,
+        stats: { atk: 50, hp: 0, crit: 0.05, spd: 0, critDmg: 0.1, armorPen: 0 }
+      }
+    );
+    const norm = api.normalizeSaveObject({ bag: overflowBag }, snap);
+    assert.strictEqual(norm.bag.length, api.BAG_MAX_SIZE, 'Normalized bag must be capped at BAG_MAX_SIZE');
+    const keptUids = new Set(norm.bag.map((it) => it.uid));
+    assert.ok(keptUids.has('ov_locked_tail'), 'Truncation must preserve locked item');
+    assert.ok(keptUids.has('ov_enh_tail'), 'Truncation must preserve enhanced item');
+    assert.ok(keptUids.has('ov_leg_tail'), 'Truncation must preserve legendary item');
+
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
+  // 38. P1-2: XSS sanitization on transfer import + HTML escaping in UI
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    assert.strictEqual(
+      api.escapeHtml('<script>"\'&'),
+      '&lt;script&gt;&quot;&#39;&amp;',
+      'escapeHtml must escape <, >, ", \', and &'
+    );
+    const payloadObj = {
+      saveVersion: api.SAVE_VERSION,
+      honor: 500,
+      bag: [{
+        uid: 'xss_1', name: '<img src=x onerror=alert(1)>測試劍', slot: 'weapon', rarity: 'epic',
+        setId: null, ilvl: 40, enhance: 0, locked: false,
+        stats: { atk: 30, hp: 0, crit: 0.02, spd: 0, critDmg: 0, armorPen: 0 }
+      }],
+      equipped: {
+        weapon: {
+          uid: 'xss_eq_1', name: '<svg onload=alert(1)>神兵', slot: 'weapon', rarity: 'legendary',
+          setId: null, ilvl: 60, enhance: 0, locked: false,
+          stats: { atk: 60, hp: 0, crit: 0.05, spd: 0, critDmg: 0, armorPen: 0 }
+        },
+        helm: null, armor: null, gloves: null, boots: null, trinket: null
+      }
+    };
+    const jsonStr = JSON.stringify(payloadObj);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < jsonStr.length; i++) {
+      hash ^= jsonStr.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    const chk = ((hash >>> 0) & 0xffff).toString(16).padStart(4, '0');
+    const bytes = encodeURIComponent(jsonStr).replace(/%([0-9A-F]{2})/g, (_, p1) => String.fromCharCode(parseInt(p1, 16)));
+    const code = `${api.TRANSFER_CODE_PREFIX}${chk}:${btoa(bytes)}`;
+    const imp = api.importSaveTransferCode(code);
+    assert.strictEqual(imp.ok, true, 'Forged checksum test payload should import through sanitizer');
+    assert.ok(!api.saveData.bag[0].name.includes('<') && !api.saveData.bag[0].name.includes('>'), 'Bag item name must strip angle brackets');
+    assert.ok(!api.saveData.equipped.weapon.name.includes('<') && !api.saveData.equipped.weapon.name.includes('>'), 'Equipped item name must strip angle brackets');
+    api.renderGearTab();
+    const bagHtml = mockDoc.getElementById('gearBagGrid').innerHTML || '';
+    const leftHtml = mockDoc.getElementById('paperdollLeft').innerHTML || '';
+    assert.ok(!bagHtml.includes('<img') && !bagHtml.includes('onerror='), 'gearBagGrid HTML must not contain injected img/onerror');
+    assert.ok(!leftHtml.includes('<svg') && !leftHtml.includes('onload='), 'paperdollLeft HTML must not contain injected svg/onload');
+
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
+  // 39. P1-3: armorPen accumulation, power score, and real armorDmg effect
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    const baseItem = {
+      uid: 'ap_0', name: '基礎劍', slot: 'weapon', rarity: 'rare',
+      setId: null, ilvl: 30, enhance: 0, locked: false,
+      stats: { atk: 20, hp: 0, crit: 0, spd: 0, critDmg: 0, armorPen: 0 }
+    };
+    const penItem = {
+      uid: 'ap_20', name: '破甲劍', slot: 'weapon', rarity: 'rare',
+      setId: null, ilvl: 30, enhance: 0, locked: false,
+      stats: { atk: 20, hp: 0, crit: 0, spd: 0, critDmg: 0, armorPen: 20 }
+    };
+    assert.ok(api.getGearPowerScore(penItem) > api.getGearPowerScore(baseItem), 'armorPen must increase gear power score');
+    api.saveData.equipped.weapon = penItem;
+    const bonuses = api.computeEquippedBonuses();
+    assert.strictEqual(bonuses.armorPen, 20, 'computeEquippedBonuses must accumulate armorPen');
+
+    const mkTarget = () => ({
+      id: 't_ap', kind: 'elite', name: 'Test Armored', key: 'wow_side_mob_fel_orc',
+      x: 500, y: 500, z: 0, vx: 0, vz: 0, hp: 5000, maxHp: 5000,
+      armor: 500, maxArmor: 500, dead: false, hitFlash: 0, stunTimer: 0, weakTimer: 0
+    });
+    const prevStageGear = api.G.activeStageGear;
+    const prevArmorMul = api.G.buffs.armorDmgMul;
+    api.G.activeStageGear = [];
+    api.G.buffs.armorDmgMul = 1;
+    const e0 = mkTarget();
+    const e25 = mkTarget();
+    const p0 = Object.assign({}, api.G.player, { gearBonuses: { armorPen: 0 } });
+    const p25 = Object.assign({}, api.G.player, { gearBonuses: { armorPen: 25 } });
+    api.damageEnemy(e0, 10, false, false, false, 40, false, null, p0, false);
+    api.damageEnemy(e25, 10, false, false, false, 40, false, null, p25, false);
+    assert.ok(e25.armor < e0.armor, `armorPen:25 must strip more armor (${e25.armor}) than armorPen:0 (${e0.armor})`);
+    api.G.activeStageGear = prevStageGear;
+    api.G.buffs.armorDmgMul = prevArmorMul;
+
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
+  // 40. P2 checks: proto-pollution, upper caps, duplicate reforge guard, QR error fallback, localhost invite URL, shake reset
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    const normEvil = api.normalizeSaveObject({
+      difficulty: '__proto__',
+      honor: 1e300,
+      enhanceStones: 1e300,
+      bossStats: { constructor: { kills: 5, bestSec: 1 } },
+      heroRpg: { __proto__: { lv: 5, exp: 1 } }
+    }, { difficulty: 'normal' });
+    assert.strictEqual(normEvil.difficulty, 'normal', 'difficulty must reject __proto__');
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(normEvil.bossStats, 'constructor'), false, 'bossStats must reject constructor');
+    assert.strictEqual(Object.getPrototypeOf(normEvil.heroRpg), Object.getPrototypeOf(normEvil), 'heroRpg prototype must remain Object.prototype');
+    assert.ok(normEvil.honor <= 99999999 && normEvil.enhanceStones <= 9999999, 'honor/enhanceStones must be clamped to upper caps');
+
+    // Duplicate reforge guard
+    api.saveData.enhanceStones = 100;
+    api.saveData.honor = 1000;
+    const rfItem = {
+      uid: 'rf_dup_1', name: '重鑄測試刀', slot: 'weapon', rarity: 'rare',
+      setId: null, ilvl: 20, enhance: 0, locked: false,
+      stats: { atk: 15, hp: 0, crit: 0, spd: 0, critDmg: 0, armorPen: 0 }
+    };
+    api.saveData.bag = [rfItem];
+    assert.strictEqual(api.rollReforgePreview(rfItem.uid).ok, true);
+    const stonesAfterFirst = api.saveData.enhanceStones;
+    const dupRes = api.rollReforgePreview(rfItem.uid);
+    assert.strictEqual(dupRes.ok, false, 'Second rollReforgePreview while preview pending must be rejected');
+    assert.strictEqual(api.saveData.enhanceStones, stonesAfterFirst, 'Rejected duplicate reforge must not charge stones');
+    api.applyReforge(rfItem.uid, false);
+
+    // QR failure fallback
+    const clearedCalls = [];
+    const badCanvas = {
+      width: 220, height: 220,
+      getContext: () => ({
+        fillStyle: '', font: '', textAlign: '',
+        clearRect: (...a) => clearedCalls.push(a),
+        fillRect: () => {},
+        fillText: () => {}
+      })
+    };
+    const qrFail = api.renderRoomQrToCanvas(badCanvas, 'x'.repeat(160));
+    assert.strictEqual(qrFail, null, 'renderRoomQrToCanvas must return null on oversized payload');
+    assert.ok(clearedCalls.length >= 1, 'renderRoomQrToCanvas must clear canvas on failure');
+
+    // Localhost invite URL fallback
+    const origLoc = { origin: sandbox.location.origin, pathname: sandbox.location.pathname };
+    sandbox.location.origin = 'http://localhost:8080';
+    sandbox.location.pathname = '/index.html';
+    const localInvite = api.buildRoomInviteUrl('4829');
+    assert.ok(localInvite.startsWith('https://deathknight12344-collab.github.io/wow-azeroth-warriors/'), 'localhost must fall back to DEFAULT_GH_PAGES_URL');
+    sandbox.location.origin = origLoc.origin;
+    sandbox.location.pathname = origLoc.pathname;
+
+    // Shake reset via resetImpactFeedback and togglePause
+    api.G.state = 'playing';
+    api.G.shakeAmp = 8; api.G.shakeX = 5; api.G.shakeY = -4; api.G.visualHitstop = 0.04; api.G.hitstop = 0.04;
+    api.resetImpactFeedback();
+    assert.strictEqual(api.G.shakeAmp, 0);
+    assert.strictEqual(api.G.shakeX, 0);
+    assert.strictEqual(api.G.shakeY, 0);
+    assert.strictEqual(api.G.hitstop, 0);
+    api.G.shakeAmp = 7; api.G.shakeX = 3; api.G.shakeY = 2;
+    api.togglePause();
+    assert.strictEqual(api.G.state, 'paused');
+    assert.strictEqual(api.G.shakeAmp, 0, 'togglePause must clear shakeAmp');
+    assert.strictEqual(api.G.shakeX, 0, 'togglePause must clear shakeX');
+    assert.strictEqual(api.G.shakeY, 0, 'togglePause must clear shakeY');
+    api.G.state = 'lobby';
+
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed (v2.4: save transfer code WOW24:, blacksmith reforge & bag filter/sort, 16-boss codex & 8 honor titles, local hitstop/shake & touch CSS vars, plus all v2.3 checks): 0 shadowBlur, PWA v2.4 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
+  console.log('✅ Smoke tests passed (v2.4.1: P1 bag unequip/truncation safety, XSS sanitize/escape, armorPen effect, proto/cap guards, reforge guard, QR fallback, localhost invite fallback, hitstop/shake reset): 0 shadowBlur, PWA v2.4.1 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
 }
 
 runSmoke().catch((err) => {

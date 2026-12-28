@@ -551,10 +551,12 @@ const NET = {
       if (typeof d.s.stIdx === 'number' && d.s.stIdx !== G.stageIdx) G.stageIdx = d.s.stIdx;
       if (typeof updateClientHudDom === 'function') updateClientHudDom(d.s);
     } else if (d.type === 'pause') {
+      if (d.paused && typeof resetImpactFeedback === 'function') resetImpactFeedback();
       G.state = d.paused ? 'paused' : 'playing';
       const pm = document.getElementById('pauseModal');
       if (pm) pm.classList.toggle('active', !!d.paused);
     } else if (d.type === 'result') {
+      if (typeof resetImpactFeedback === 'function') resetImpactFeedback();
       G.state = 'result';
       const title = document.getElementById('resultTitle');
       const stats = document.getElementById('resultStats');
@@ -600,12 +602,36 @@ function getCoopScale() {
 // ================= v2.0 LINE 一鍵直連邀請網址與 ?room=XXXX 自動偵測 =================
 const DEFAULT_GH_PAGES_URL = 'https://deathknight12344-collab.github.io/wow-azeroth-warriors/';
 
+function _isLocalOrPrivateHost(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local')) return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
+  const m172 = h.match(/^172\.(\d{1,3})\./);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
 function buildRoomInviteUrl(code) {
   const cleanCode = String(code || '').replace(/\D/g, '').slice(0, 4);
   let base = DEFAULT_GH_PAGES_URL;
   try {
     if (typeof location !== 'undefined' && location.origin && /^https?:/i.test(location.origin)) {
-      base = location.origin + (location.pathname || '/');
+      let host = location.hostname || '';
+      if (!host) {
+        try {
+          host = new URL(location.origin).hostname;
+        } catch (err) {
+          const hm = String(location.origin).match(/^https?:\/\/([^/:?#]+)/i);
+          host = hm ? hm[1] : '';
+        }
+      }
+      if (!_isLocalOrPrivateHost(host)) {
+        base = location.origin + (location.pathname || '/');
+      }
     }
   } catch (e) {}
   if (!cleanCode) return base + '?openExternalBrowser=1';
@@ -986,10 +1012,34 @@ function renderRoomQrToCanvas(canvas, url) {
   if (!canvas || typeof canvas.getContext !== 'function') return null;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  const qr = encodeQrMatrix(url);
+  const fallbackDim = Math.max(180, Number(canvas.width) || 220);
+  let qr;
+  try {
+    qr = encodeQrMatrix(url);
+  } catch (err) {
+    canvas.width = fallbackDim;
+    canvas.height = fallbackDim;
+    if (typeof ctx.clearRect === 'function') ctx.clearRect(0, 0, fallbackDim, fallbackDim);
+    ctx.fillStyle = '#181c28';
+    ctx.fillRect(0, 0, fallbackDim, fallbackDim);
+    ctx.fillStyle = '#ffd43b';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.textAlign = 'center';
+    if (typeof ctx.fillText === 'function') {
+      ctx.fillText('QR 無法產生', fallbackDim / 2, fallbackDim / 2 - 10);
+      ctx.fillStyle = '#dee2e6';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('請改用 4 碼房號或複製連結', fallbackDim / 2, fallbackDim / 2 + 16);
+    }
+    if (typeof document !== 'undefined' && document.getElementById) {
+      const hint = document.getElementById('hostQrHint');
+      if (hint) hint.textContent = 'QR Code 產生失敗（網址過長），請改用 4 碼房號或複製連結邀請';
+    }
+    return null;
+  }
   const quiet = 4;
   const totalModules = qr.size + quiet * 2;
-  const targetPx = Math.max(180, Number(canvas.width) || 220);
+  const targetPx = fallbackDim;
   const scale = Math.max(2, Math.floor(targetPx / totalModules));
   const dim = totalModules * scale;
   canvas.width = dim;

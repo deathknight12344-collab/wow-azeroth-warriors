@@ -205,6 +205,14 @@ function decayImpactFeedback(dt) {
   }
 }
 
+function resetImpactFeedback() {
+  G.visualHitstop = 0;
+  G.hitstop = 0;
+  G.shakeAmp = 0;
+  G.shakeX = 0;
+  G.shakeY = 0;
+}
+
 function getDiff() { return DIFFICULTIES[saveData.difficulty] || DIFFICULTIES.normal; }
 
 function getComboRankInfo(c) {
@@ -1560,7 +1568,7 @@ function executeHeroStrike(p) {
       spawnFloatText('💥 隊友破冰！', allyP.x, allyP.y - 165, '#38bdf8', true);
       hitAny = true;
     }
-    if (hitAny && (isFinisher || isW2 || isW3 || isCharged || p.legendary)) G.hitstop = (isW3 || isCharged) ? 0.055 : 0.034;
+    if (hitAny && (isFinisher || isW2 || isW3 || isCharged || p.legendary) && (typeof userSettings === 'undefined' || userSettings.impactFeedback)) G.hitstop = (isW3 || isCharged) ? 0.055 : 0.034;
   }
 
   if (p.legendary) {
@@ -1604,7 +1612,8 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
 
   if (e.maxArmor > 0 && e.armor > 0) {
     const gearArmorMul = (G.activeStageGear.includes('w_sulfuras') ? 1.4 : 1) * (G.activeStageGear.includes('s_pierce') ? 1.5 : 1);
-    const aHit = Math.round((armorDmg || 30) * G.buffs.armorDmgMul * gearArmorMul * (1 + saveData.talents.t_rage * 0.12));
+    const gearArmorPen = (p && p.gearBonuses && p.gearBonuses.armorPen) ? p.gearBonuses.armorPen : 0;
+    const aHit = Math.round(((armorDmg || 30) + gearArmorPen) * G.buffs.armorDmgMul * gearArmorMul * (1 + saveData.talents.t_rage * 0.12));
     e.armor = Math.max(0, e.armor - aHit);
     if (e.armor === 0) {
       e.stunTimer = 2.6;
@@ -1638,7 +1647,7 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
     p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.12));
     p.rage = Math.min(p.maxRage, p.rage + 25);
     G.earnedHonor += 45;
-    G.hitstop = 0.08;
+    if (typeof userSettings === 'undefined' || userSettings.impactFeedback) G.hitstop = 0.08;
     spawnVfx('vfx_crit_slash', e.x, e.y - 90, 250, 0.4, true);
     spawnFloatText('☠️ 處決斬殺 EXECUTION!', e.x, e.y - 230, '#ffd43b', true);
   }
@@ -1875,7 +1884,7 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
       [G.player, G.player2].forEach(pp => { if (pp) { pp.iceTombTimer = 0; pp.iceTombHp = 0; } });
       G.activeMechHint = '';
       G.activeMechHintTimer = 0;
-      G.hitstop = 0.09;
+      if (typeof userSettings === 'undefined' || userSettings.impactFeedback) G.hitstop = 0.09;
       G.slowMoTimer = 0.75;
       G.bossClearTimer = 0.75;
       G.hazards = [];
@@ -2133,6 +2142,7 @@ function onStageCleared() {
 function finishRun(victory) {
   if (G.state === 'result') return; // v2.2.1：已結算則不重複結算（雙倒／失血同幀觸發防呆）
   resetInputs();
+  resetImpactFeedback();
   G.state = 'result';
   saveData.honor += G.earnedHonor;
   G.earnedHonor = 0;
@@ -2520,6 +2530,7 @@ function handleCoopDisconnect(wasHost) {
     }
   } else {
     NET.remoteSnapshot = null;
+    resetImpactFeedback();
     G.flashAlpha = 0;
     G.resonanceTimer = 0;
     G.resonanceBanner = '';
@@ -4354,7 +4365,7 @@ function loop(ts) {
   const dt = Math.min(0.05, (ts - lastTs) / 1000);
   lastTs = ts;
   if (G.state === 'playing') { update(dt); render(); updateHudDom(false); }
-  else if (G.state === 'paused' || G.state === 'rogue' || G.state === 'prep') render();
+  else if (G.state === 'paused' || G.state === 'rogue' || G.state === 'prep' || G.state === 'merchant') { resetImpactFeedback(); render(); }
   rafId = requestAnimationFrame(loop);
 }
 

@@ -90,7 +90,7 @@ const REAL_JUKEBOX_IDS = [
   'raid_sanctum', 'raid_scourge_boss1', 'boss_enrage', 'victory'
 ];
 
-const BUILD_VERSION = 'v2.4';
+const BUILD_VERSION = 'v2.4.1';
 
 // ================= v2.2 16 大魔王經典團本專屬機制映射表 =================
 const BOSS_MECHANICS = {
@@ -515,7 +515,7 @@ function getGearPowerScore(item) {
   if (!item) return 0;
   const s = getGearEffectiveStats(item);
   const rIdx = Math.max(0, RARITY_ORDER.indexOf(item.rarity));
-  return Math.round(s.atk * 5 + s.hp * 0.45 + s.crit * 900 + s.spd * 2 + s.critDmg * 260 + rIdx * 22 + (item.setId ? 18 : 0));
+  return Math.round(s.atk * 5 + s.hp * 0.45 + s.crit * 900 + s.spd * 2 + s.critDmg * 260 + (s.armorPen || 0) * 6 + rIdx * 22 + (item.setId ? 18 : 0));
 }
 
 function rollLootRarity(stageId, diffKey, sourceKind) {
@@ -655,9 +655,15 @@ function equipGearItem(uid) {
 
 function unequipGearSlot(slot) {
   if (!saveData.equipped || !saveData.equipped[slot]) return false;
+  if (!Array.isArray(saveData.bag)) saveData.bag = [];
+  if (saveData.bag.length >= BAG_MAX_SIZE) {
+    if (typeof showToast === 'function') {
+      showToast(`🎒 背包已滿（${BAG_MAX_SIZE}/${BAG_MAX_SIZE}），無法卸下裝備！請先分解舊裝備或直接點選背包裝備替換`);
+    }
+    return false;
+  }
   const prev = saveData.equipped[slot];
   saveData.equipped[slot] = null;
-  if (!Array.isArray(saveData.bag)) saveData.bag = [];
   saveData.bag.push(prev);
   persistSave();
   return true;
@@ -813,6 +819,7 @@ function rollReforgePreview(item) {
   const found = uid ? findGearByUid(uid) : null;
   if (!found || !found.item) return { ok: false, reason: '找不到裝備' };
   const target = found.item;
+  if (_pendingReforges[target.uid]) return { ok: false, reason: '已有待確認的重鑄預覽，請先套用或保留原詞條' };
   const cost = getReforgeCost(target);
   if ((saveData.enhanceStones || 0) < cost.stones) return { ok: false, reason: `強化石不足（需 ${cost.stones}）` };
   if ((saveData.honor || 0) < cost.honor) return { ok: false, reason: `軍功不足（需 ${cost.honor}）` };
@@ -971,7 +978,7 @@ function salvageLowRarityGear() {
 
 function computeEquippedBonuses() {
   const res = {
-    atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0,
+    atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0, armorPen: 0,
     hpPct: 0, critDmgAdd: 0, atkSpdPct: 0,
     holyThorns: 0, chillOnHit: 0, killHealPct: 0,
     setCounts: {},
@@ -990,6 +997,7 @@ function computeEquippedBonuses() {
       res.crit += eff.crit;
       res.spd += eff.spd;
       res.critDmg += eff.critDmg;
+      res.armorPen += (eff.armorPen || 0);
       res.totalPower += getGearPowerScore(item);
       if (item.setId && GEAR_SETS[item.setId]) {
         res.setCounts[item.setId] = (res.setCounts[item.setId] || 0) + 1;
@@ -1097,21 +1105,40 @@ function safeNum(v, def, min, max) {
   if (typeof max === 'number' && r > max) r = max;
   return r;
 }
+const _hasOwn = (obj, k) => !!obj && Object.prototype.hasOwnProperty.call(obj, k);
+const _isUnsafeKey = (k) => (k === '__proto__' || k === 'constructor' || k === 'prototype');
+function escapeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function sanitizeGearName(raw) {
+  if (typeof raw !== 'string') return '未知裝備';
+  const cleaned = raw.replace(/[<>&"'`]/g, '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32);
+  return cleaned || '未知裝備';
+}
 function normalizeGearItem(it) {
-  if (!it || typeof it !== 'object' || !it.uid || !GEAR_RARITIES[it.rarity]) return null;
+  if (!it || typeof it !== 'object' || !it.uid || !_hasOwn(GEAR_RARITIES, it.rarity)) return null;
   const st = (it.stats && typeof it.stats === 'object') ? it.stats : {};
   return {
-    uid: String(it.uid),
-    name: (typeof it.name === 'string' && it.name) ? it.name : '未知裝備',
+    uid: String(it.uid).slice(0, 64),
+    name: sanitizeGearName(it.name),
     slot: GEAR_SLOTS.some(s => s.id === it.slot) ? it.slot : 'weapon',
     rarity: it.rarity,
-    setId: (it.setId && typeof GEAR_SETS !== 'undefined' && GEAR_SETS[it.setId]) ? it.setId : null,
+    setId: (it.setId && typeof GEAR_SETS !== 'undefined' && _hasOwn(GEAR_SETS, it.setId)) ? it.setId : null,
     ilvl: Math.floor(safeNum(it.ilvl, 1, 1, 9999)),
     enhance: Math.floor(safeNum(it.enhance, 0, 0, 10)),
     locked: Boolean(it.locked),
     stats: {
-      atk: safeNum(st.atk, 0, 0), hp: safeNum(st.hp, 0, 0), crit: safeNum(st.crit, 0, 0),
-      spd: safeNum(st.spd, 0, 0), critDmg: safeNum(st.critDmg, 0, 0), armorPen: safeNum(st.armorPen, 0, 0)
+      atk: safeNum(st.atk, 0, 0, 50000),
+      hp: safeNum(st.hp, 0, 0, 500000),
+      crit: safeNum(st.crit, 0, 0, 1),
+      spd: safeNum(st.spd, 0, 0, 500),
+      critDmg: safeNum(st.critDmg, 0, 0, 5),
+      armorPen: safeNum(st.armorPen, 0, 0, 5000)
     }
   };
 }
@@ -1196,7 +1223,7 @@ function checkAndUnlockTitles() {
 }
 
 function recordBossKill(bossKey, clearSec) {
-  if (!bossKey || !BOSS_MECHANICS[bossKey]) return null;
+  if (!bossKey || !_hasOwn(BOSS_MECHANICS, bossKey)) return null;
   if (!saveData.bossStats || typeof saveData.bossStats !== 'object') saveData.bossStats = {};
   const prev = saveData.bossStats[bossKey] || { kills: 0, bestSec: 0 };
   const secVal = Number(safeNum(clearSec, 0, 0).toFixed(1));
@@ -1267,12 +1294,15 @@ function normalizeSaveObject(p, fallback) {
   const fb = fallback || _getDefaultSaveSnapshot();
   const src = (p && typeof p === 'object') ? p : {};
   const next = _getDefaultSaveSnapshot();
-  next.honor = safeNum(src.honor, 0, 0);
-  next.bestCombo = safeNum(src.bestCombo, 0, 0);
-  next.cleared = Array.isArray(src.cleared) ? src.cleared.filter(n => Number.isFinite(Number(n))).map(Number) : [];
+  next.honor = Math.floor(safeNum(src.honor, 0, 0, 99999999));
+  next.bestCombo = Math.floor(safeNum(src.bestCombo, 0, 0, 999999));
+  next.cleared = Array.isArray(src.cleared) ? src.cleared.filter(n => n !== null && n !== '' && Number.isFinite(Number(n))).map(Number) : [];
   next.stars = {};
   if (src.stars && typeof src.stars === 'object') {
-    Object.keys(src.stars).forEach(k => { next.stars[k] = Math.floor(safeNum(src.stars[k], 0, 0, 3)); });
+    Object.keys(src.stars).forEach(k => {
+      if (_isUnsafeKey(k)) return;
+      next.stars[k] = Math.floor(safeNum(src.stars[k], 0, 0, 3));
+    });
   }
   next.talents = { t_atk: 0, t_hp: 0, t_crit: 0, t_rage: 0, t_luck: 0 };
   if (src.talents && typeof src.talents === 'object') {
@@ -1290,19 +1320,43 @@ function normalizeSaveObject(p, fallback) {
   else if (TRINKETS.some(t => t.id === fb.selectedTrinket)) next.selectedTrinket = fb.selectedTrinket;
   if (src.selectedStage >= 1 && src.selectedStage <= 20) next.selectedStage = Math.floor(safeNum(src.selectedStage, 1, 1, 20));
   else next.selectedStage = Math.floor(safeNum(fb.selectedStage, 1, 1, 20));
-  if (DIFFICULTIES[src.difficulty]) next.difficulty = src.difficulty;
-  else if (DIFFICULTIES[fb.difficulty]) next.difficulty = fb.difficulty;
+  if (typeof src.difficulty === 'string' && _hasOwn(DIFFICULTIES, src.difficulty)) next.difficulty = src.difficulty;
+  else if (typeof fb.difficulty === 'string' && _hasOwn(DIFFICULTIES, fb.difficulty)) next.difficulty = fb.difficulty;
   next.affixEnabled = typeof src.affixEnabled === 'boolean' ? src.affixEnabled : Boolean(fb.affixEnabled);
   next.mastery = {};
   if (src.mastery && typeof src.mastery === 'object') {
-    Object.keys(src.mastery).forEach(k => { next.mastery[k] = safeNum(src.mastery[k], 0, 0); });
+    Object.keys(src.mastery).forEach(k => {
+      if (_isUnsafeKey(k)) return;
+      next.mastery[k] = Math.floor(safeNum(src.mastery[k], 0, 0, 1000000));
+    });
   }
   next.enhanceStones = src.enhanceStones !== undefined
-    ? Math.floor(safeNum(src.enhanceStones, fb.enhanceStones, 0))
-    : Math.floor(safeNum(fb.enhanceStones, 30, 0));
-  next.bag = Array.isArray(src.bag)
-    ? src.bag.map(normalizeGearItem).filter(Boolean).slice(0, BAG_MAX_SIZE)
+    ? Math.floor(safeNum(src.enhanceStones, fb.enhanceStones, 0, 9999999))
+    : Math.floor(safeNum(fb.enhanceStones, 30, 0, 9999999));
+  const normalizedBag = Array.isArray(src.bag)
+    ? src.bag.map(normalizeGearItem).filter(Boolean)
     : [];
+  if (normalizedBag.length > BAG_MAX_SIZE) {
+    const ranked = normalizedBag.map((item, idx) => ({ item, idx }));
+    ranked.sort((a, b) => {
+      const lockDiff = (b.item.locked ? 1 : 0) - (a.item.locked ? 1 : 0);
+      if (lockDiff !== 0) return lockDiff;
+      const enhA = a.item.enhance || 0;
+      const enhB = b.item.enhance || 0;
+      const enhFlagDiff = (enhB > 0 ? 1 : 0) - (enhA > 0 ? 1 : 0);
+      if (enhFlagDiff !== 0) return enhFlagDiff;
+      if (enhB !== enhA) return enhB - enhA;
+      const rarDiff = RARITY_ORDER.indexOf(b.item.rarity) - RARITY_ORDER.indexOf(a.item.rarity);
+      if (rarDiff !== 0) return rarDiff;
+      const powDiff = getGearPowerScore(b.item) - getGearPowerScore(a.item);
+      if (powDiff !== 0) return powDiff;
+      return a.idx - b.idx;
+    });
+    const keepIdx = new Set(ranked.slice(0, BAG_MAX_SIZE).map(entry => entry.idx));
+    next.bag = normalizedBag.filter((_, idx) => keepIdx.has(idx));
+  } else {
+    next.bag = normalizedBag;
+  }
   const nextEq = { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null };
   if (src.equipped && typeof src.equipped === 'object') {
     GEAR_SLOTS.forEach(s => {
@@ -1314,18 +1368,22 @@ function normalizeSaveObject(p, fallback) {
   next.heroRpg = {};
   if (src.heroRpg && typeof src.heroRpg === 'object') {
     Object.keys(src.heroRpg).forEach(k => {
+      if (_isUnsafeKey(k) || !HEROES.some(h => h.id === k)) return;
       const r = src.heroRpg[k] || {};
-      next.heroRpg[k] = { lv: Math.floor(safeNum(r.lv, 1, 1, HERO_RPG_MAX_LV)), exp: Math.floor(safeNum(r.exp, 0, 0)) };
+      next.heroRpg[k] = {
+        lv: Math.floor(safeNum(r.lv, 1, 1, HERO_RPG_MAX_LV)),
+        exp: Math.floor(safeNum(r.exp, 0, 0, 1000000))
+      };
     });
   }
   next.bossStats = {};
   if (src.bossStats && typeof src.bossStats === 'object') {
     Object.keys(src.bossStats).forEach(k => {
-      if (!BOSS_MECHANICS[k]) return;
+      if (_isUnsafeKey(k) || !_hasOwn(BOSS_MECHANICS, k)) return;
       const rec = src.bossStats[k] || {};
       next.bossStats[k] = {
-        kills: Math.floor(safeNum(rec.kills, 0, 0)),
-        bestSec: Number(safeNum(rec.bestSec, 0, 0).toFixed(1))
+        kills: Math.floor(safeNum(rec.kills, 0, 0, 999999)),
+        bestSec: Number(safeNum(rec.bestSec, 0, 0, 86400).toFixed(1))
       };
     });
   }
@@ -1337,8 +1395,8 @@ function normalizeSaveObject(p, fallback) {
   }
   next.unlockedTitles = Array.from(validIds);
   next.equippedTitle = (typeof src.equippedTitle === 'string' && validIds.has(src.equippedTitle)) ? src.equippedTitle : '';
-  next.totalWallSlams = Math.floor(safeNum(src.totalWallSlams, 0, 0));
-  next.totalRevives = Math.floor(safeNum(src.totalRevives, 0, 0));
+  next.totalWallSlams = Math.floor(safeNum(src.totalWallSlams, 0, 0, 999999));
+  next.totalRevives = Math.floor(safeNum(src.totalRevives, 0, 0, 999999));
   next.bossRushCleared = Boolean(src.bossRushCleared);
   next.mythicCleared = Boolean(src.mythicCleared);
   next.saveVersion = SAVE_VERSION;

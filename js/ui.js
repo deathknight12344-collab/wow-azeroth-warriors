@@ -3,6 +3,7 @@
 // ================= 肉鴿三選一與星級結算 =================
 function openRogueModal(context) {
   resetInputs();
+  if (typeof resetImpactFeedback === 'function') resetImpactFeedback();
   G.state = 'rogue';
   G.rogueContext = context;
   G.roguePickedIdx = -1;
@@ -85,6 +86,7 @@ function getNextStageDef() {
 
 function openPrepCamp() {
   resetInputs();
+  if (typeof resetImpactFeedback === 'function') resetImpactFeedback();
   G.state = 'prep';
   audio.playLobbyBgm();
   renderPrepCamp();
@@ -208,6 +210,7 @@ function launchNextStageFromPrep() {
 // ================= 地精黑市商人／姿態切換／戰吼嘲諷／防卡關 =================
 function openMerchantModal() {
   resetInputs();
+  if (typeof resetImpactFeedback === 'function') resetImpactFeedback();
   G.state = 'merchant';
   G.merchantPickedIdx = -1;
   renderMerchantModal();
@@ -310,12 +313,17 @@ function setupTouchControls() {
   if (joyZone && joyKnob) {
     const updateJoy = (cx0, cy0) => {
       const rect = joyZone.getBoundingClientRect();
+      const baseW = joyZone.offsetWidth || 136;
+      const actualScale = (rect.width > 0 && baseW > 0)
+        ? (rect.width / baseW)
+        : ((typeof userSettings !== 'undefined' && userSettings.touchScale) ? (userSettings.touchScale / 100) : 1);
+      const invScale = actualScale > 0 ? (1 / actualScale) : 1;
       const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2, maxR = rect.width * 0.36;
       let dx = cx0 - cx, dy = cy0 - cy;
       const dist = Math.hypot(dx, dy);
-      if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
-      joy.dx = dx / maxR; joy.dy = dy / maxR;
-      joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+      if (maxR > 0 && dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
+      joy.dx = maxR > 0 ? (dx / maxR) : 0; joy.dy = maxR > 0 ? (dy / maxR) : 0;
+      joyKnob.style.transform = `translate(${(dx * invScale).toFixed(2)}px, ${(dy * invScale).toFixed(2)}px)`;
     };
     const resetJoy = () => { joy.active = false; joy.id = null; joy.dx = 0; joy.dy = 0; joyKnob.style.transform = 'translate(0px, 0px)'; };
     joyZone.addEventListener('pointerdown', (e) => { e.preventDefault(); joy.active = true; joy.id = e.pointerId; if (joyZone.setPointerCapture) joyZone.setPointerCapture(e.pointerId); updateJoy(e.clientX, e.clientY); });
@@ -648,6 +656,10 @@ function renderGearTab() {
     )).join('');
   };
 
+  const _esc = (typeof escapeHtml === 'function')
+    ? escapeHtml
+    : (s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])));
+
   const renderSlotCol = (containerId, side) => {
     const wrap = document.getElementById(containerId);
     if (!wrap) return;
@@ -662,7 +674,7 @@ function renderGearTab() {
         const setTag = item.setId && GEAR_SETS[item.setId] ? ` [${GEAR_SETS[item.setId].name.slice(0, 2)}]` : '';
         card.innerHTML = `
           <div class="gear-slot-label"><span>${s.icon} ${s.name}</span><span style="color:${rMeta.color};">${rMeta.name}</span></div>
-          <div class="gear-slot-name" style="color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${item.name}${item.enhance ? ` +${item.enhance}` : ''}${setTag}</div>
+          <div class="gear-slot-name" style="color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${_esc(item.name)}${item.enhance ? ` +${item.enhance}` : ''}${setTag}</div>
           <div class="gear-slot-stat">${formatStatShort(item)}</div>
         `;
         const lockBtn = document.createElement('button');
@@ -743,12 +755,12 @@ function renderGearTab() {
       const setLabel = item.setId && GEAR_SETS[item.setId] ? `｜套裝：${GEAR_SETS[item.setId].name}` : '';
       const eqRef = (!found.isEquipped && saveData.equipped) ? saveData.equipped[item.slot] : null;
       const cmpBlock = !found.isEquipped
-        ? `<div class="stat-diff-row"><span style="color:var(--muted);">比對${eqRef ? `【${eqRef.name}】` : '（目前空槽）'}：</span>${formatGearDiffHtml(item, eqRef)}</div>`
+        ? `<div class="stat-diff-row"><span style="color:var(--muted);">比對${eqRef ? `【${_esc(eqRef.name)}】` : '（目前空槽）'}：</span>${formatGearDiffHtml(item, eqRef)}</div>`
         : '';
       inspEl.innerHTML = '';
       const infoDiv = document.createElement('div');
       infoDiv.innerHTML = `
-        <div style="font-size:13px;font-weight:900;color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${rMeta.name}・${item.name}${item.enhance ? ` +${item.enhance}` : ''} <span style="font-size:11px;color:var(--muted);">iLv.${item.ilvl}${setLabel}</span></div>
+        <div style="font-size:13px;font-weight:900;color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${rMeta.name}・${_esc(item.name)}${item.enhance ? ` +${item.enhance}` : ''} <span style="font-size:11px;color:var(--muted);">iLv.${item.ilvl}${setLabel}</span></div>
         <div style="font-size:11px;color:var(--text);margin-top:2px;">${formatStatShort(item)}｜戰力 <b>${getGearPowerScore(item)}</b></div>
         ${cmpBlock}
       `;
@@ -811,10 +823,15 @@ function renderGearTab() {
       actDiv.appendChild(btnEnh);
 
       const refCost = getReforgeCost(item);
+      const pendingRef = getPendingReforge(item.uid);
+      const hasPendingRef = !!(pendingRef && pendingRef.preview);
       const btnReforge = document.createElement('button');
       btnReforge.className = 'btn btn-sm';
-      btnReforge.disabled = (saveData.enhanceStones || 0) < refCost.stones || (saveData.honor || 0) < refCost.honor;
-      btnReforge.textContent = `🔥 洗詞條 (${refCost.stones}石 / ${refCost.honor}軍功)`;
+      btnReforge.disabled = hasPendingRef || (saveData.enhanceStones || 0) < refCost.stones || (saveData.honor || 0) < refCost.honor;
+      btnReforge.textContent = hasPendingRef
+        ? '🎲 請先確認下方重鑄預覽'
+        : `🔥 洗詞條 (${refCost.stones}石 / ${refCost.honor}軍功｜取消或重整不退費)`;
+      btnReforge.title = '重鑄擲骰即扣費，取消保留原詞條或重整頁面皆不退費';
       btnReforge.addEventListener('click', () => {
         const res = rollReforgePreview(item.uid);
         if (res.ok) {
@@ -850,12 +867,11 @@ function renderGearTab() {
       inspEl.appendChild(infoDiv);
       inspEl.appendChild(actDiv);
 
-      const pendingRef = getPendingReforge(item.uid);
-      if (pendingRef && pendingRef.preview) {
+      if (hasPendingRef) {
         const refBox = document.createElement('div');
         refBox.className = 'reforge-preview-box';
         refBox.innerHTML = `
-          <div style="font-size:12px;font-weight:900;color:#d8b4fe;">🎲 鐵匠鋪重鑄預覽（保留 +${item.enhance || 0} 強化、部位、套裝與${item.locked ? '鎖定' : '未鎖定'}狀態）</div>
+          <div style="font-size:12px;font-weight:900;color:#d8b4fe;">🎲 鐵匠鋪重鑄預覽（取消或重整不退費；保留 +${item.enhance || 0} 強化、部位、套裝與${item.locked ? '鎖定' : '未鎖定'}狀態）</div>
           <div class="reforge-compare-grid">
             <div class="reforge-col"><b style="color:var(--muted);">原詞條：</b><br>${formatStatShort(item)}<br><span style="color:var(--muted);">戰力 ${getGearPowerScore(item)}</span></div>
             <div class="reforge-col"><b style="color:#d8b4fe;">新詞條預覽：</b><br>${formatStatShort(pendingRef.preview)}<br><span style="color:#ffe066;">戰力 ${getGearPowerScore(pendingRef.preview)}</span></div>
@@ -929,7 +945,7 @@ function renderGearTab() {
             <span>${slotMeta.icon} ${slotMeta.name}</span>
             <span style="color:${rMeta.color};font-weight:800;">${rMeta.name}</span>
           </div>
-          <div style="font-size:12px;font-weight:900;color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${item.name}${item.enhance ? ` +${item.enhance}` : ''}</div>
+          <div style="font-size:12px;font-weight:900;color:${rMeta.color};">${item.locked ? '🔒 ' : ''}${_esc(item.name)}${item.enhance ? ` +${item.enhance}` : ''}</div>
           <div style="font-size:10px;color:var(--text);">${formatStatShort(item)}</div>
           <div class="stat-diff-row">${formatGearDiffHtml(item, eqRef)}</div>
         `;
@@ -1242,6 +1258,7 @@ function retryCurrentStage() {
 
 function returnToLobby(fromRemote) {
   resetInputs();
+  if (typeof resetImpactFeedback === 'function') resetImpactFeedback();
   if (typeof clearRunCheckpoint === 'function') clearRunCheckpoint();
   if (fromRemote !== true && NET.role === 'host' && NET.connected) {
     NET.send({ type: 'lobby' });
@@ -1269,6 +1286,7 @@ function togglePause() {
   }
   if (G.state === 'playing') {
     resetInputs();
+    if (typeof resetImpactFeedback === 'function') resetImpactFeedback();
     G.state = 'paused';
     const dps = Math.round(G.totalDamage / Math.max(1, G.runSeconds));
     const box = document.getElementById('pauseDpsBox');
@@ -1775,6 +1793,8 @@ if (typeof window !== 'undefined') {
     getReforgeCost, rollReforgePreview, applyReforge, getPendingReforge, getFilteredSortedBag,
     BOSS_CODEX, HONOR_TITLES, recordBossKill, checkAndUnlockTitles, equipTitle, getEquippedTitleDef,
     renderCodexTab, SETTINGS_KEY, userSettings, loadSettings, saveSettings, updateUserSettings,
-    applyTouchSettingsToDom, triggerImpactFeedback, decayImpactFeedback
+    applyTouchSettingsToDom, triggerImpactFeedback, decayImpactFeedback,
+    // v2.4.1
+    escapeHtml, sanitizeGearName, resetImpactFeedback
   };
 }
