@@ -3541,7 +3541,7 @@ function renderClientSnapshot(s) {
   if ((G.shakeAmp || 0) > 0) ctx.translate(Math.round(G.shakeX || 0), Math.round(G.shakeY || 0));
   const st = currentStageDef();
   const bgImg = getImg(st.bg);
-  if (bgImg && bgImg.complete) {
+  if (bgImg && bgImg.complete && bgImg.naturalWidth) {
     const tileW = CANVAS_W;
     const startTile = Math.floor(s.camX / tileW);
     for (let t = startTile; t <= startTile + 1; t++) {
@@ -3551,6 +3551,10 @@ function renderClientSnapshot(s) {
       else ctx.drawImage(bgImg, dx, 0, tileW, CANVAS_H);
       ctx.restore();
     }
+  } else {
+    ctx.fillStyle = '#121622';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    if (typeof ASSETS_LOADER !== 'undefined' && st) ASSETS_LOADER.ensureStageAssets(st, G.mode);
   }
   (s.hz || []).forEach(hz => {
     const sx = hz.x - s.camX;

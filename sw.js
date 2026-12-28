@@ -1,7 +1,8 @@
 'use strict';
 
-const CACHE_NAME = 'wow-azeroth-warriors-v2.4.1';
-const APP_VER = '2.4.1';
+const CACHE_NAME = 'wow-azeroth-warriors-v2.4.2';
+const APP_VER = '2.4.2';
+const SCOPE_PATH = new URL('./', self.location.href).pathname;
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -51,6 +52,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (url.origin !== self.location.origin) return;
+  // v2.4.2：僅攔截本應用路徑，絕不攔截同源其他 repo（如 /taojinke-assets/）
+  if (url.pathname.includes('/taojinke-assets/')) return;
+  if (!url.pathname.startsWith(SCOPE_PATH)) return;
 
   // 導航請求（index.html）一律重新驗證，避免 HTTP 快取拿到舊版入口頁
   const netReq = req.mode === 'navigate' ? new Request(req, { cache: 'no-cache' }) : req;
@@ -63,6 +67,13 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(req, { ignoreSearch: true }).then((cached) => cached || caches.match('./index.html')))
+      .catch(() => {
+        if (req.mode === 'navigate') {
+          return caches.match(req, { ignoreSearch: true }).then((cached) => cached || caches.match('./index.html'));
+        }
+        return caches.match(req)
+          .then((cached) => cached || caches.match(req, { ignoreSearch: true }))
+          .then((cached) => cached || new Response('', { status: 503, statusText: 'Offline' }));
+      })
   );
 });

@@ -90,7 +90,7 @@ const REAL_JUKEBOX_IDS = [
   'raid_sanctum', 'raid_scourge_boss1', 'boss_enrage', 'victory'
 ];
 
-const BUILD_VERSION = 'v2.4.1';
+const BUILD_VERSION = 'v2.4.2';
 
 // ================= v2.2 16 大魔王經典團本專屬機制映射表 =================
 const BOSS_MECHANICS = {

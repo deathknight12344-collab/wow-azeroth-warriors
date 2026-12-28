@@ -42,19 +42,22 @@ function runStaticChecks() {
   assert.strictEqual(manifest.background_color, '#0a0c12');
   assert.strictEqual(manifest.theme_color, '#0a0c12');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2, 'manifest.json must include icons array');
-  assert.ok(String(manifest.description || '').includes('v2.4.1'), 'manifest.json description must be synced to v2.4.1');
+  assert.ok(String(manifest.description || '').includes('v2.4.2'), 'manifest.json description must be synced to v2.4.2');
 
   // index.html & sw.js checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.4.1'), 'index.html must display BUILD v2.4.1 watermark');
+  assert.ok(html.includes('BUILD v2.4.2'), 'index.html must display BUILD v2.4.2 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
-  assert.ok(html.includes('sw.js?v=2.4.1'), 'index.html must register sw.js?v=2.4.1');
-  assert.ok(html.includes('css/style.css?v=2.4.1'), 'index.html must link css/style.css?v=2.4.1');
+  assert.ok(html.includes('sw.js?v=2.4.2'), 'index.html must register sw.js?v=2.4.2');
+  assert.ok(html.includes('css/style.css?v=2.4.2'), 'index.html must link css/style.css?v=2.4.2');
   for (const js of jsFiles) {
-    assert.ok(html.includes(`src="${js}?v=2.4.1"`), `index.html must load ${js} with ?v=2.4.1 cache-busting query`);
+    assert.ok(html.includes(`src="${js}?v=2.4.2"`), `index.html must load ${js} with ?v=2.4.2 cache-busting query`);
   }
   const swSrc = readText('sw.js');
-  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.4.1'"), 'sw.js must use v2.4.1 cache name');
+  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.4.2'"), 'sw.js must use v2.4.2 cache name');
+  assert.ok(swSrc.includes('SCOPE_PATH'), 'sw.js must scope fetch interception to app SCOPE_PATH');
+  assert.ok(swSrc.includes('/taojinke-assets/'), 'sw.js must explicitly exclude /taojinke-assets/ from interception');
+  assert.ok(swSrc.includes("req.mode === 'navigate'"), 'sw.js catch fallback must only return index.html for navigate requests');
   assert.ok(swSrc.includes("cache: 'reload'"), 'sw.js install must fetch core assets with cache:reload to bypass HTTP cache');
   assert.ok(!swSrc.includes('cache.addAll'), 'sw.js must not use cache.addAll (stale HTTP-cache risk)');
   assert.ok(swSrc.includes('ignoreSearch'), 'sw.js offline fallback must ignore ?v= query');
@@ -487,7 +490,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.4.1');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.4.2');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -1809,13 +1812,128 @@ async function runSmoke() {
     sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
   }
 
+  // 41. v2.4.2 regression: paperdoll real-flow DOM rendering/actions & background pack retry + 20-stage draw
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    api.saveData.enhanceStones = 100;
+    api.saveData.honor = 1000;
+    const eqWeapon = {
+      uid: 'pd_eq_w', name: '灰燼使者 <聖光>', slot: 'weapon', rarity: 'legendary',
+      setId: 'set_judgement', ilvl: 60, enhance: 1, locked: false,
+      stats: { atk: 45, hp: 50, crit: 0.05, spd: 5, critDmg: 0.15, armorPen: 12 }
+    };
+    const bagWeapon = {
+      uid: 'pd_bag_w', name: '霜之哀傷 & 試煉', slot: 'weapon', rarity: 'epic',
+      setId: 'set_frozen', ilvl: 55, enhance: 0, locked: false,
+      stats: { atk: 38, hp: 40, crit: 0.04, spd: 0, critDmg: 0.12, armorPen: 8 }
+    };
+    api.saveData.equipped = { weapon: eqWeapon, helm: null, armor: null, gloves: null, boots: null, trinket: null };
+    api.saveData.bag = [bagWeapon];
+    api.renderGearTab();
+
+    const pdLeft = sandbox.document.getElementById('paperdollLeft');
+    const pdRight = sandbox.document.getElementById('paperdollRight');
+    const pdCenter = sandbox.document.getElementById('paperdollCenter');
+    const bagGrid = sandbox.document.getElementById('gearBagGrid');
+    assert.strictEqual(pdLeft.children.length + pdRight.children.length, 6, 'Paperdoll must render all 6 gear slot cards');
+    assert.ok(pdCenter.innerHTML.includes('<img '), 'Paperdoll center must render hero portrait <img>');
+    assert.strictEqual(bagGrid.children.length, 1, 'Bag grid must render bag item card');
+    assert.ok(!pdLeft.children[0].innerHTML.includes('&lt;div'), 'Slot card HTML tags must not be over-escaped');
+    assert.ok(!pdLeft.children[0].innerHTML.includes('&lt;span'), 'Slot card span tags must not be over-escaped');
+    assert.ok(pdLeft.children[0].innerHTML.includes('&lt;聖光&gt;'), 'User-controlled gear name angle brackets must be escaped');
+    assert.ok(!bagGrid.children[0].innerHTML.includes('&lt;div'), 'Bag card HTML tags must not be over-escaped');
+    assert.ok(bagGrid.children[0].innerHTML.includes('&amp;'), 'Bag card gear name ampersand must be escaped');
+
+    // Lock, equip/swap, unequip, enhance, and reforge preview flows
+    assert.strictEqual(api.toggleGearLock(eqWeapon.uid).locked, true);
+    assert.strictEqual(api.toggleGearLock(eqWeapon.uid).locked, false);
+    assert.strictEqual(api.equipGearItem(bagWeapon.uid), true);
+    assert.strictEqual(api.saveData.equipped.weapon.uid, bagWeapon.uid, 'Equipping bag weapon must swap into weapon slot');
+    assert.strictEqual(api.unequipGearSlot('weapon'), true);
+    assert.strictEqual(api.saveData.equipped.weapon, null, 'Unequipping weapon slot must clear slot');
+    assert.strictEqual(api.equipGearItem(eqWeapon.uid), true);
+    assert.strictEqual(api.enhanceGearItem(eqWeapon.uid).ok, true, 'Enhance must succeed with sufficient resources');
+    const rfRes = api.rollReforgePreview(eqWeapon.uid);
+    assert.strictEqual(rfRes.ok, true, 'Reforge preview must succeed');
+    api.renderGearTab();
+    const inspEl = sandbox.document.getElementById('gearInspector');
+    assert.ok(inspEl && !inspEl.innerHTML.includes('&lt;div'), 'Inspector HTML must not be over-escaped');
+    api.applyReforge(eqWeapon.uid, false);
+
+    // Background pack failure retry & no false tier1aDone/tier1bDone locking
+    const origFetch = sandbox.fetch;
+    const origTier1aDone = api.ASSETS_LOADER.tier1aDone;
+    const origTier1bDone = api.ASSETS_LOADER.tier1bDone;
+    const origLoaded = Object.assign({}, api.ASSETS_LOADER.loadedPacks);
+    const origAssets = Object.assign({}, sandbox.window.GAME_ASSETS);
+
+    const t1aFiles = api.ASSET_TIERS.tier1a.map(p => p.file);
+    const t1bFiles = api.ASSET_TIERS.tier1b.map(p => p.file);
+    t1aFiles.concat(t1bFiles).forEach(f => { delete api.ASSETS_LOADER.loadedPacks[f]; });
+    api.ASSETS_LOADER.tier1aDone = false;
+    api.ASSETS_LOADER.tier1bDone = false;
+    api.ASSETS_LOADER._tier1aPromise = null;
+    api.ASSETS_LOADER._tier1bPromise = null;
+    api.STAGES.forEach(st => { delete sandbox.window.GAME_ASSETS[st.bg]; });
+
+    // First attempt: simulate HTTP 500 & unexpected text/html response
+    sandbox.fetch = async (url) => {
+      if (String(url).includes('pack_wow_raids_stages_hd.json')) {
+        return { ok: true, status: 200, headers: { get: () => 'text/html; charset=utf-8' }, json: async () => ({}) };
+      }
+      return { ok: false, status: 500, headers: { get: () => 'text/plain' }, json: async () => ({}) };
+    };
+    const r1aFail = await api.ASSETS_LOADER.loadTier1A();
+    const r1bFail = await api.ASSETS_LOADER.loadTier1B(false);
+    assert.strictEqual(r1aFail, false, 'loadTier1A must return false when pack fetch fails or returns HTML');
+    assert.strictEqual(r1bFail, false, 'loadTier1B must return false when pack fetch fails');
+    assert.strictEqual(api.ASSETS_LOADER.tier1aDone, false, 'tier1aDone must remain false after failed load');
+    assert.strictEqual(api.ASSETS_LOADER.tier1bDone, false, 'tier1bDone must remain false after failed load');
+
+    // Second attempt: simulate valid #43 and #45 packs containing all 20 stage backgrounds
+    const allStageBgMap = {};
+    api.STAGES.forEach(st => {
+      allStageBgMap[st.bg] = { data_uri: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=' };
+    });
+    sandbox.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json; charset=utf-8' },
+      json: async () => ({ assets: allStageBgMap })
+    });
+    const r1aOk = await api.ASSETS_LOADER.loadTier1A();
+    const r1bOk = await api.ASSETS_LOADER.loadTier1B(false);
+    assert.strictEqual(r1aOk, true, 'loadTier1A must succeed on retry');
+    assert.strictEqual(r1bOk, true, 'loadTier1B must succeed on retry');
+    assert.strictEqual(api.ASSETS_LOADER.tier1aDone, true);
+    assert.strictEqual(api.ASSETS_LOADER.tier1bDone, true);
+
+    api.STAGES.forEach((st, idx) => {
+      assert.ok(sandbox.window.GAME_ASSETS[st.bg], `Stage ${st.id} bg key ${st.bg} must be registered`);
+      api.G.stageIdx = idx;
+      api.G.camX = 0;
+      api.G.state = 'playing';
+      assert.doesNotThrow(() => api.render(), `render() must not throw for stage ${st.id} (${st.bg})`);
+    });
+    api.G.state = 'lobby';
+
+    // Restore loader/fetch/save state
+    sandbox.fetch = origFetch;
+    api.ASSETS_LOADER.tier1aDone = origTier1aDone;
+    api.ASSETS_LOADER.tier1bDone = origTier1bDone;
+    api.ASSETS_LOADER.loadedPacks = origLoaded;
+    sandbox.window.GAME_ASSETS = origAssets;
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed (v2.4.1: P1 bag unequip/truncation safety, XSS sanitize/escape, armorPen effect, proto/cap guards, reforge guard, QR fallback, localhost invite fallback, hitstop/shake reset): 0 shadowBlur, PWA v2.4.1 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
+  console.log('✅ Smoke tests passed (v2.4.2: SW scope/taojinke-assets guard, asset loader retry & non-HTML check, paperdoll DOM/XSS/action regression, 20-stage bg render): 0 shadowBlur, PWA v2.4.2 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
 }
 
 runSmoke().catch((err) => {

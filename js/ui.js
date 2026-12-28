@@ -1071,7 +1071,7 @@ function renderLobby() {
       <div class="stage-title">${st.name}</div>
       <div class="stage-boss">${st.boss ? '💀 ' : '⚔️ '}${st.bossName}</div>
     `;
-    c.addEventListener('click', () => { saveData.selectedStage = st.id; G.mode = 'campaign'; persistSave(); if (st.id >= 11 && typeof ASSETS_LOADER !== 'undefined') ASSETS_LOADER.loadTier1B(true); renderLobby(); });
+    c.addEventListener('click', () => { saveData.selectedStage = st.id; G.mode = 'campaign'; persistSave(); if ((st.id >= 11 || (st.bg && (!window.GAME_ASSETS || !window.GAME_ASSETS[st.bg]))) && typeof ASSETS_LOADER !== 'undefined') ASSETS_LOADER.loadTier1B(true); renderLobby(); });
     sg.appendChild(c);
   });
 
@@ -1315,6 +1315,8 @@ function bindEvents() {
       const target = btn.getAttribute('data-tab');
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + target));
+      if (target === 'gear' && typeof renderGearTab === 'function') renderGearTab();
+      else if (target === 'codex' && typeof renderCodexTab === 'function') renderCodexTab();
     });
   });
   document.querySelectorAll('.diff-btn').forEach(btn => {
@@ -1794,7 +1796,9 @@ if (typeof window !== 'undefined') {
     BOSS_CODEX, HONOR_TITLES, recordBossKill, checkAndUnlockTitles, equipTitle, getEquippedTitleDef,
     renderCodexTab, SETTINGS_KEY, userSettings, loadSettings, saveSettings, updateUserSettings,
     applyTouchSettingsToDom, triggerImpactFeedback, decayImpactFeedback,
-    // v2.4.1
-    escapeHtml, sanitizeGearName, resetImpactFeedback
+    // v2.4.1 / v2.4.2
+    escapeHtml: typeof escapeHtml === 'function' ? escapeHtml : undefined,
+    sanitizeGearName: typeof sanitizeGearName === 'function' ? sanitizeGearName : undefined,
+    resetImpactFeedback: typeof resetImpactFeedback === 'function' ? resetImpactFeedback : undefined
   };
 }

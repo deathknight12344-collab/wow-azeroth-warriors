@@ -7,8 +7,18 @@ const IMG_CACHE = {};
 
 function getImg(key) {
   if (!key) return null;
-  if (IMG_CACHE[key]) return IMG_CACHE[key];
   const src = window.GAME_ASSETS && window.GAME_ASSETS[key];
+  const cached = IMG_CACHE[key];
+  if (cached) {
+    if (cached.complete && cached.naturalWidth === 0 && !cached._retried && typeof src === 'string' && src && typeof Image !== 'undefined') {
+      const retryImg = new Image();
+      retryImg._retried = true;
+      retryImg.src = src;
+      IMG_CACHE[key] = retryImg;
+      return retryImg;
+    }
+    return cached;
+  }
   if (typeof src !== 'string' || !src) return null;
   if (typeof Image === 'undefined') return null;
   const img = new Image();
@@ -35,7 +45,10 @@ function _extractDataUri(val) {
 function _registerAssetKey(key, uri, updatedKeys) {
   if (!key || !uri) return;
   window.GAME_ASSETS[key] = uri;
-  if (IMG_CACHE[key] && !IMG_CACHE[key].src) delete IMG_CACHE[key];
+  const cached = IMG_CACHE[key];
+  if (cached && (!cached.src || cached.src !== uri || (cached.complete && cached.naturalWidth === 0))) {
+    delete IMG_CACHE[key];
+  }
   updatedKeys.push(key);
 }
 
@@ -107,10 +120,19 @@ const ASSETS_LOADER = {
         if (!res || !res.ok) {
           throw new Error('HTTP ' + (res ? res.status : 'ERR') + ' for ' + packDef.file);
         }
+        const ct = (res.headers && typeof res.headers.get === 'function')
+          ? String(res.headers.get('content-type') || '').toLowerCase()
+          : '';
+        if (ct.includes('text/html')) {
+          throw new Error('Unexpected HTML response for ' + packDef.file);
+        }
         return res.json();
       })
       .then((json) => {
-        unpackPackToGameAssets(json);
+        const keys = unpackPackToGameAssets(json);
+        if (!keys.length) {
+          throw new Error('Empty pack for ' + packDef.file);
+        }
         this.loadedPacks[packDef.file] = true;
         delete this.inflight[packDef.file];
         return true;
@@ -151,10 +173,11 @@ const ASSETS_LOADER = {
     if (this.tier1aDone) return Promise.resolve(true);
     if (this._tier1aPromise) return this._tier1aPromise;
     const list = (ASSET_TIERS && ASSET_TIERS.tier1a) ? ASSET_TIERS.tier1a : [];
-    this._tier1aPromise = Promise.all(list.map((packDef) => this.fetchPack(packDef))).then(() => {
-      this.tier1aDone = true;
+    this._tier1aPromise = Promise.all(list.map((packDef) => this.fetchPack(packDef))).then((results) => {
+      const allOk = results.length > 0 && results.every(Boolean);
+      this.tier1aDone = allOk;
       this._tier1aPromise = null;
-      return true;
+      return allOk;
     });
     return this._tier1aPromise;
   },
@@ -166,23 +189,26 @@ const ASSETS_LOADER = {
     if (showNotice && typeof showToast === 'function') {
       showToast('📦 正在按需載入擴充團本與十大魔王素材…');
     }
-    this._tier1bPromise = Promise.all(list.map((packDef) => this.fetchPack(packDef))).then(() => {
-      this.tier1bDone = true;
+    this._tier1bPromise = Promise.all(list.map((packDef) => this.fetchPack(packDef))).then((results) => {
+      const allOk = results.length > 0 && results.every(Boolean);
+      this.tier1bDone = allOk;
       this._tier1bPromise = null;
       if (showNotice && typeof showToast === 'function') {
-        showToast('✅ 擴充團本與十大魔王素材載入完成！');
+        showToast(allOk ? '✅ 擴充團本與十大魔王素材載入完成！' : '⚠️ 部分擴充素材載入失敗，進關時將自動重試');
       }
-      return true;
+      return allOk;
     });
     return this._tier1bPromise;
   },
 
   ensureStageAssets(st, mode) {
     const tasks = [];
+    const missingBg = !!(st && st.bg && !window.GAME_ASSETS[st.bg]);
     if (!this.tier1aDone) tasks.push(this.loadTier1A());
     const needsTier1B = (mode === 'bossrush') ||
       (st && st.id >= 11) ||
-      (st && ((st.bg && !window.GAME_ASSETS[st.bg]) || (st.boss && !window.GAME_ASSETS[st.boss + '_idle'])));
+      missingBg ||
+      (st && st.boss && !window.GAME_ASSETS[st.boss + '_idle']);
     if (needsTier1B && !this.tier1bDone) {
       tasks.push(this.loadTier1B(true));
     }
