@@ -970,6 +970,8 @@ const audio = {
     if (this.pendingRealKey) {
       const k = this.pendingRealKey;
       this.pendingRealKey = null;
+      // v2.2.1：解鎖後強制重播被瀏覽器自動播放政策擋下的曲目（currentRealKey 相同時也不會被早退略過）
+      if (this.currentRealKey === k) this.currentRealKey = null;
       this.playRealBgm(k);
     }
   },
@@ -999,6 +1001,7 @@ const audio = {
     this._stopFade();
     this._stopWebAudioBgm();
     this.usingFallbackBgm = false;
+    this.pendingRealKey = null; // v2.2.1：新切歌請求會取代舊的待重播曲目（若再被拒絕會於下方重設）
     this.currentRealKey = realKey;
     this.currentTrack = track.fallbackTrack;
 

@@ -45,14 +45,24 @@ function runStaticChecks() {
 
   // index.html & sw.js checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.2'), 'index.html must display BUILD v2.2 watermark');
+  assert.ok(html.includes('BUILD v2.2.1'), 'index.html must display BUILD v2.2.1 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
   assert.ok(html.includes('sw.js'), 'index.html must register sw.js');
   assert.ok(html.includes('css/style.css'), 'index.html must link css/style.css');
   for (const js of jsFiles) {
-    assert.ok(html.includes(`src="${js}"`), `index.html must load ${js}`);
+    assert.ok(html.includes(`src="${js}?v=2.2.1"`), `index.html must load ${js} with ?v=2.2.1 cache-busting query`);
   }
-  assert.ok(readText('sw.js').includes('wow-azeroth-warriors-v2.2'), 'sw.js must use v2.2 cache name');
+  const swSrc = readText('sw.js');
+  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.2.1'"), 'sw.js must use v2.2.1 cache name');
+  assert.ok(swSrc.includes("cache: 'reload'"), 'sw.js install must fetch core assets with cache:reload to bypass HTTP cache');
+  assert.ok(!swSrc.includes('cache.addAll'), 'sw.js must not use cache.addAll (stale HTTP-cache risk)');
+  assert.ok(swSrc.includes('ignoreSearch'), 'sw.js offline fallback must ignore ?v= query');
+  assert.ok(html.includes("updateViaCache: 'none'"), 'index.html must register sw.js with updateViaCache:none');
+  const uiSrc = readText('js/ui.js');
+  for (const evt of ['pointerdown', 'touchstart', 'touchend', 'click']) {
+    assert.ok(uiSrc.includes(`'${evt}'`), `ui.js must bind audio unlock on ${evt}`);
+  }
+  assert.ok(uiSrc.includes("window.addEventListener('keydown', (e) => {\n  audio.unlock();"), 'ui.js must keep keydown audio unlock');
 
   // css/style.css checks
   const css = readText('css/style.css');
@@ -471,7 +481,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.2');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.2.1');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -799,13 +809,269 @@ async function runSmoke() {
   api.render();
   assert.ok(bagBeforeGob >= 0);
 
+
+  // ================= v2.2.1 batch-1 regression tests =================
+  const sandboxNavigator = sandbox.navigator || (sandbox.navigator = {});
+  function resetBattleState() {
+    api.G.enemies = []; api.G.bossMechs = []; api.G.hazards = []; api.G.projectiles = [];
+    api.G.hitstop = 0; api.G.bossClearTimer = 0; api.G.slowMoTimer = 0;
+    api.G.state = 'playing'; api.G.waveLocked = false; api.G.bossSpawned = false;
+    api.G.captiveNpc = null; api.G.captiveCage = null;
+    api.G.lockMinX = 0; api.G.lockMaxX = 1280;
+    api.G.player.downed = false; api.G.player.hp = api.G.player.maxHp; api.G.player.invuln = 5;
+    api.G.player.state = 'idle'; api.G.player.stateTimer = 0; api.G.player.iceTombTimer = 0; api.G.player.iceTombHp = 0;
+    api.G.player.x = 600; api.G.player.y = 545;
+  }
+  resetBattleState();
+  api.G.aiCoopSim = false;
+  api.G.player2 = null;
+
+  // 14. #2 WALL SLAM must not chain-stun: stunned / cooling-down enemies cannot be slammed again
+  {
+    const pil = { id: 't', kind: 'pillar', solid: true, x: 700, y: 545, w: 74, d: 44, h: 138, hitFlash: 0 };
+    const mob = { x: 700, y: 545, vx: 300, hp: 1000, maxHp: 1000, stunTimer: 0, wallSlamCd: 0, kind: 'mob', dead: false };
+    assert.strictEqual(api.resolveObstacleCollision(mob, [pil], true).wallSlam, true, 'first WALL SLAM must trigger');
+    const hpAfterFirst = mob.hp;
+    assert.ok(mob.wallSlamCd >= mob.stunTimer, 'wallSlamCd must be >= stun duration');
+    mob.x = 700; mob.y = 545; mob.vx = 300;
+    assert.strictEqual(api.resolveObstacleCollision(mob, [pil], true).wallSlam, false, 'stunned enemy must not be slammed again');
+    mob.stunTimer = 0; mob.x = 700; mob.y = 545; mob.vx = 300;
+    assert.strictEqual(api.resolveObstacleCollision(mob, [pil], true).wallSlam, false, 'cooldown must block repeat slam even after stun ends');
+    assert.strictEqual(mob.hp, hpAfterFirst, 'no extra slam damage during cooldown');
+  }
+
+  // 15. #21 second-pass push-out between two adjacent pillars
+  {
+    const pA = { solid: true, x: 500, y: 545, w: 74, d: 44, h: 138, hitFlash: 0 };
+    const pB = { solid: true, x: 580, y: 545, w: 74, d: 44, h: 138, hitFlash: 0 };
+    const ent = { x: 540, y: 545, vx: 0 };
+    api.resolveObstacleCollision(ent, [pA, pB], false);
+    const prevObs = api.G.obstacles; api.G.obstacles = [pA, pB];
+    assert.strictEqual(api.isPointInSolidObstacle(ent.x, ent.y, 24, 15), false, 'entity squeezed between two pillars must end outside both');
+    api.G.obstacles = prevObs;
+  }
+
+  // 16. #3 / #13 phoenix egg + sons of flame avoid pillars and respect collisions
+  {
+    resetBattleState();
+    const pillarEgg = { id: 'e', kind: 'pillar', solid: true, x: 730, y: 545, w: 74, d: 44, h: 138, hitFlash: 0 };
+    api.G.obstacles = [pillarEgg];
+    const bossM = { key: 'wow_side_boss_ragnaros', name: '炎魔', x: 900, y: 545, atk: 120, maxHp: 5000, hp: 5000, dead: false, sigMech: api.BOSS_MECHANICS.wow_side_boss_ragnaros };
+    api.triggerBossSignatureMechanic(bossM, 'phoenix_egg');
+    const egg = api.G.enemies.find((e) => e.kind === 'mech_egg');
+    assert.ok(egg, 'phoenix egg must spawn');
+    assert.strictEqual(api.isPointInSolidObstacle(egg.x, egg.y, 60, 36), false, 'phoenix egg must not spawn inside a pillar');
+    assert.strictEqual(egg.noKnockback, true, 'phoenix egg must be knockback-immune');
+    const eggX0 = egg.x;
+    api.damageEnemy(egg, 5, false, false, true, 0, false, 'physical', api.G.player, false);
+    assert.ok(Math.abs((egg.vx || 0)) < 1, 'phoenix egg must not receive knockback velocity');
+    assert.strictEqual(egg.x, eggX0);
+
+    api.G.enemies = []; api.G.bossMechs = [];
+    // pillars on every spawn point row + one between adds and core
+    api.G.obstacles = [
+      { id: 'a', kind: 'pillar', solid: true, x: 280, y: 463, w: 74, d: 44, h: 138, hitFlash: 0 },
+      { id: 'b', kind: 'pillar', solid: true, x: 1000, y: 545, w: 74, d: 44, h: 138, hitFlash: 0 },
+      { id: 'c', kind: 'pillar', solid: true, x: 820, y: 545, w: 74, d: 44, h: 138, hitFlash: 0 }
+    ];
+    api.triggerBossSignatureMechanic(bossM, 'sons_of_flame');
+    const adds = api.G.enemies.filter((e) => e.kind === 'mech_add');
+    assert.strictEqual(adds.length, 3, 'Sons of Flame must still spawn 3 adds');
+    adds.forEach((a) => assert.strictEqual(api.isPointInSolidObstacle(a.x, a.y, 26, 16), false, 'flame add must not spawn inside a pillar'));
+    const core = api.G.bossMechs.find((m) => m.type === 'flame_core');
+    assert.strictEqual(api.isPointInSolidObstacle(core.x, core.y, 0, 0), false, 'flame core must not sit inside a pillar');
+    api.G.player.invuln = 99;
+    for (let i = 0; i < 100 && adds.some((a) => api.G.enemies.includes(a)); i++) {
+      api.update(0.05);
+      adds.forEach((a) => {
+        if (!api.G.enemies.includes(a)) return;
+        assert.strictEqual(api.isPointInSolidObstacle(a.x, a.y, 0, 0), false, 'flame add must never walk through a solid pillar');
+        assert.ok(a.y >= 408 && a.y <= 682 && a.x >= api.G.lockMinX && a.x <= api.G.lockMaxX, 'flame add must stay inside arena lane (Z axis)');
+      });
+    }
+    api.G.enemies = []; api.G.bossMechs = [];
+    api.G.obstacles = [];
+  }
+
+  // 17. #4 / #5 salvage safety & full-bag handling
+  {
+    const bagBackup = api.saveData.bag.slice();
+    const stonesBackup = api.saveData.enhanceStones;
+    const mk = (rarity, enh) => { const g = api.generateGearItem({ rarity, stageId: 3 }); g.enhance = enh || 0; return g; };
+    api.saveData.bag = [mk('common', 0), mk('rare', 4), mk('epic', 0), mk('uncommon', 0)];
+    const lowRes = api.salvageLowRarityGear();
+    assert.strictEqual(lowRes.count, 2, 'one-key salvage must only take un-enhanced blue/green/white gear');
+    assert.ok(api.saveData.bag.some((it) => it.rarity === 'rare' && it.enhance === 4), 'enhanced +4 rare must be protected from one-key salvage');
+    assert.ok(api.saveData.bag.some((it) => it.rarity === 'epic'), 'epic must be kept');
+    const uiSrc2 = fs.readFileSync(path.join(ROOT, 'js/ui.js'), 'utf8');
+    assert.ok(/confirm\(`♻️ 確定要分解/.test(uiSrc2), 'one-key salvage must ask for confirm()');
+
+    // full bag: new low-rarity drop is salvaged instead of evicting bag items
+    api.saveData.bag = []; for (let i = 0; i < api.BAG_MAX_SIZE; i++) api.saveData.bag.push(mk(i === 0 ? 'common' : 'epic', 0));
+    let st0 = api.saveData.enhanceStones;
+    const newCommon = mk('common', 0);
+    assert.strictEqual(api.addGearToBag(newCommon), null, 'full bag + new low-rarity drop must salvage the new drop');
+    assert.strictEqual(api.saveData.bag.length, api.BAG_MAX_SIZE);
+    assert.ok(!api.saveData.bag.some((it) => it.uid === newCommon.uid), 'new low-rarity drop must not enter full bag');
+    assert.ok(api.saveData.enhanceStones > st0, 'salvaged new drop must grant stones');
+    // full bag: new epic evicts weakest un-enhanced low item
+    const newEpic = mk('epic', 0);
+    assert.strictEqual(api.addGearToBag(newEpic).uid, newEpic.uid, 'full bag + new epic must make room by salvaging weakest low-rarity item');
+    assert.strictEqual(api.saveData.bag.length, api.BAG_MAX_SIZE);
+    assert.ok(!api.saveData.bag.some((it) => it.rarity === 'common'), 'weakest low-rarity bag item must be the one salvaged');
+    // full bag of epics only: new epic converted to stones with notice
+    st0 = api.saveData.enhanceStones;
+    assert.strictEqual(api.addGearToBag(mk('epic', 0)), null, 'full bag without salvageable items must convert new drop to stones');
+    assert.ok(api.saveData.enhanceStones > st0);
+    api.saveData.bag = bagBackup; api.saveData.enhanceStones = stonesBackup;
+  }
+
+  // 18. #6 save migration v1 -> v2 (saveVersion + Number.isFinite normalization)
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    const legacy = {
+      honor: 'abc', bestCombo: null, cleared: [1, 'x', 3], stars: { 1: '2', 2: 'NaN', 3: 99 },
+      talents: { t_atk: '3', t_hp: null }, mastery: { hero_paladin: 'oops', hero_dk: 120 },
+      enhanceStones: null,
+      bag: [
+        { uid: 'old1', rarity: 'rare', enhance: '3', slot: 'weapon', stats: { atk: '12', hp: null } },
+        { uid: 'old2', rarity: 'epic', enhance: 99, stats: null },
+        { uid: 'bad', rarity: 'mythic' }
+      ],
+      equipped: { weapon: { uid: 'eqw', rarity: 'epic', slot: 'weapon', enhance: 'x', stats: { atk: 20 } } },
+      heroRpg: { hero_paladin: { lv: 'a', exp: NaN } }
+    };
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(legacy));
+    api.loadSave();
+    const sd = api.saveData;
+    assert.strictEqual(sd.saveVersion, api.SAVE_VERSION, 'loadSave must stamp latest saveVersion');
+    assert.strictEqual(JSON.parse(sandbox.localStorage.getItem(api.STORAGE_KEY)).saveVersion, api.SAVE_VERSION, 'migrated save must be written back with saveVersion');
+    const allNums = [];
+    (function walk(o) { if (o && typeof o === 'object') Object.values(o).forEach(walk); else if (typeof o === 'number') allNums.push(o); })(sd);
+    assert.ok(allNums.every((n) => Number.isFinite(n)), 'migrated save must contain no NaN/Infinity numbers');
+    assert.strictEqual(sd.honor, 0); assert.strictEqual(sd.enhanceStones, snap.enhanceStones);
+    assert.strictEqual(sd.bag.length, 2, 'invalid-rarity gear must be dropped');
+    assert.strictEqual(sd.bag[0].enhance, 3, 'string enhance must be coerced to number');
+    assert.strictEqual(sd.bag[0].stats.atk, 12); assert.strictEqual(sd.bag[0].stats.hp, 0);
+    assert.strictEqual(sd.bag[1].enhance, 10, 'enhance must clamp to +10');
+    assert.strictEqual(sd.equipped.weapon.enhance, 0);
+    assert.strictEqual(sd.heroRpg.hero_paladin.lv, 1);
+    assert.strictEqual(sd.stars[3], 3);
+    api.getGearEffectiveStats(sd.bag[0]); api.computeEquippedBonuses();
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
+  // 19. #11 revive interruption: leave range / ice tomb / dodge reset the revive bar; #17 frozen rescuer cannot revive
+  {
+    resetBattleState();
+    api.G.aiCoopSim = false;
+    const mkP2 = () => ({ slot: 2, def: api.HEROES[1], x: 615, y: 545, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 0, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 0, iceTombHp: 0, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 99, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } });
+    api.G.player2 = mkP2();
+    api.G.player.hp = 0; api.G.player.downed = true; api.G.player.bleedoutTimer = 15; api.G.player.reviveProg = 0;
+    for (let i = 0; i < 20; i++) api.update(0.05);
+    assert.ok(api.G.player.reviveProg > 0.8, 'revive bar must progress while rescuer stands nearby');
+    api.G.player2.iceTombTimer = 3; api.G.player2.iceTombHp = 3;
+    const bleed0 = api.G.player.bleedoutTimer;
+    api.update(0.05);
+    assert.strictEqual(api.G.player.reviveProg, 0, 'frozen rescuer must reset the revive bar');
+    assert.ok(api.G.player.bleedoutTimer < bleed0, 'bleedout must keep ticking while revive is interrupted');
+    assert.strictEqual(api.G.player.downed, true);
+    api.G.player2.iceTombTimer = 0; api.G.player2.iceTombHp = 0;
+    for (let i = 0; i < 20; i++) api.update(0.05);
+    assert.ok(api.G.player.reviveProg > 0.8);
+    api.G.player2.x += 500; // leave range
+    api.update(0.05);
+    assert.strictEqual(api.G.player.reviveProg, 0, 'leaving range must reset the revive bar');
+    api.G.player2.x = 615;
+    for (let i = 0; i < 10; i++) api.update(0.05);
+    api.G.player2.hurtRecoverTimer = 0.4; // rescuer just got hit (hit-stun / knock-back window)
+    api.update(0.05);
+    assert.strictEqual(api.G.player.reviveProg, 0, 'rescuer being hit must reset the revive bar');
+    assert.ok(readText('js/engine.js').includes("rescuer.state === 'dodge'"), 'engine must also interrupt revive while rescuer dodges');
+    api.G.player2.hurtRecoverTimer = 0;
+    for (let i = 0; i < 60; i++) api.update(0.05);
+    assert.strictEqual(api.G.player.downed, false, 'uninterrupted 2.5s must still revive');
+  }
+
+  // 20. #12 AI ice-tomb break interval 0.25s
+  {
+    resetBattleState();
+    const ai = api.G.player2;
+    ai.iceTombTimer = 4; ai.iceTombHp = 3; ai._aiIceCd = 0;
+    api.updateAiCoopBuddy(ai, 0.016);
+    for (let i = 0; i < 5; i++) api.updateAiCoopBuddy(ai, 0.016);
+    assert.strictEqual(ai.iceTombHp, 2, 'AI must break only 1 ice layer within the first 0.1s');
+    for (let i = 0; i < 20; i++) api.updateAiCoopBuddy(ai, 0.016);
+    assert.ok(ai.iceTombHp <= 1 && ai.iceTombHp >= 0, 'AI keeps breaking ice at 0.25s intervals');
+    ai.iceTombTimer = 0;
+  }
+
+  // 21. #16 boss death clears iceTombTimer; #18 finishRun is idempotent
+  {
+    resetBattleState();
+    api.jumpDirectToBoss();
+    const bossD = api.G.enemies.find((e) => e.kind === 'boss' && !e.dead);
+    api.G.player.iceTombTimer = 3; api.G.player.iceTombHp = 3;
+    for (let i = 0; i < 40 && !bossD.dead; i++) { bossD.phaseInvuln = 0; api.damageEnemy(bossD, 99999999, true, false, false, 0, false, 'physical', api.G.player, false); }
+    assert.ok(bossD.dead, 'boss must die');
+    assert.strictEqual(api.G.player.iceTombTimer, 0, 'boss death must clear player iceTombTimer');
+    assert.strictEqual(api.G.bossMechs.length, 0, 'boss death must clear bossMechs');
+
+    api.G.state = 'result';
+    const honorBefore = api.saveData.honor;
+    api.G.earnedHonor = 777;
+    api.finishRun(false);
+    assert.strictEqual(api.saveData.honor, honorBefore, 'finishRun must be a no-op when already in result state');
+    assert.strictEqual(api.G.earnedHonor, 777);
+    api.G.earnedHonor = 0;
+  }
+
+  // 22. #15 client pause is forwarded to host; host handles pause_req
+  {
+    api.G.state = 'playing';
+    const savedNet = { role: api.NET.role, connected: api.NET.connected, send: api.NET.send };
+    const sent = [];
+    api.NET.role = 'client'; api.NET.connected = true; api.NET.send = (o) => sent.push(o);
+    api.togglePause();
+    assert.strictEqual(api.G.state, 'playing', 'client must not pause locally');
+    assert.ok(sent.some((m) => m.type === 'pause_req'), 'client must send pause_req to host');
+    api.NET.role = 'host'; api.NET.connected = true;
+    api.NET.handleHostReceive({ type: 'pause_req' });
+    assert.strictEqual(api.G.state, 'paused', 'host must pause on pause_req');
+    assert.ok(sent.some((m) => m.type === 'pause' && m.paused === true), 'host must broadcast pause to client');
+    api.NET.handleHostReceive({ type: 'pause_req' });
+    assert.strictEqual(api.G.state, 'playing', 'host must resume on second pause_req');
+    api.NET.role = savedNet.role; api.NET.connected = savedNet.connected; api.NET.send = savedNet.send;
+    api.G.state = 'playing';
+  }
+
+  // 23. #20 pendingRealKey replay after unlock, #22 offline PeerJS hint
+  {
+    api.audio.pendingRealKey = 'lobby_1';
+    api.audio.currentRealKey = 'lobby_1';
+    api.audio.unlock();
+    assert.strictEqual(api.audio.pendingRealKey, null, 'unlock must consume pendingRealKey');
+    assert.strictEqual(api.audio.currentRealKey, 'lobby_1', 'unlock must replay the pending track');
+    const navBackup = Object.getOwnPropertyDescriptor(sandboxNavigator, 'onLine');
+    Object.defineProperty(sandboxNavigator, 'onLine', { value: false, configurable: true });
+    api.NET.hostRoom();
+    assert.ok(mockDoc.getElementById('coopStatusText').textContent.includes('離線'), 'offline host-room attempt must show an offline hint');
+    if (navBackup) Object.defineProperty(sandboxNavigator, 'onLine', navBackup); else delete sandboxNavigator.onLine;
+  }
+
+  // 24. v2.2.1 red lines re-check
+  assert.strictEqual((readText('js/engine.js').match(/shadowBlur/g) || []).length, 0);
+  assert.ok(readText('js/config.js').includes('366 / 384'), 'baseline ratio 366/384 must remain');
+  assert.ok(readText('js/ui.js').includes('btnRogueConfirm'), 'roguelike confirm button must remain');
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed (v2.2): 0 forbidden blur calls, PWA v2.2 SW/icons, portrait CSS, 5 tabs, 8/8 MP3s, ?room=4829, RPG gear/sets/level/quests, 3D WALL SLAM, 16 boss mechanics, coop 2.5s revive/resonance/MVP, random encounters!');
+  console.log('✅ Smoke tests passed (v2.2.1 batch 1: SW reload cache, WALL SLAM anti-chain, pillar-safe eggs/adds, salvage safety, save migration, revive interrupts, AI ice interval, pause_req, audio unlock): 0 forbidden blur calls, PWA v2.2 SW/icons, portrait CSS, 5 tabs, 8/8 MP3s, ?room=4829, RPG gear/sets/level/quests, 3D WALL SLAM, 16 boss mechanics, coop 2.5s revive/resonance/MVP, random encounters!');
 }
 
 runSmoke().catch((err) => {

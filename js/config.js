@@ -90,7 +90,7 @@ const REAL_JUKEBOX_IDS = [
   'raid_sanctum', 'raid_scourge_boss1', 'boss_enrage', 'victory'
 ];
 
-const BUILD_VERSION = 'v2.2';
+const BUILD_VERSION = 'v2.2.1';
 
 // ================= v2.2 16 大魔王經典團本專屬機制映射表 =================
 const BOSS_MECHANICS = {
@@ -410,7 +410,9 @@ const MERCHANT_ITEMS = [
   { id: 'm_rune', name: '🛡️ 泰坦破甲符文', cost: 110, icon: 'ico_pierce_laser', desc: '本局攻擊 +15%、破甲效率 +35%、減傷 +10%', apply: () => { G.buffs.atkMul += 0.15; G.buffs.armorDmgMul += 0.35; G.buffs.dmgReduce += 0.10; } }
 ];
 
+const SAVE_VERSION = 2; // v2.2.1：存檔結構版本（舊版 tjk_wow_arcade_save_v1 無此欄位視為 v1，載入時自動遷移）
 let saveData = {
+  saveVersion: SAVE_VERSION,
   honor: 300,
   bestCombo: 0,
   cleared: [],
@@ -581,20 +583,39 @@ function generateGearItem(opts) {
   };
 }
 
+function isLowRarityGear(it) {
+  return !!it && (it.rarity === 'common' || it.rarity === 'uncommon' || it.rarity === 'rare');
+}
+
 function addGearToBag(item) {
   if (!item) return null;
   if (!Array.isArray(saveData.bag)) saveData.bag = [];
   if (saveData.bag.length >= BAG_MAX_SIZE) {
-    // 滿包時優先自動分解最弱的白/綠/藍裝
-    const lowIdx = saveData.bag.findIndex(it => it && (it.rarity === 'common' || it.rarity === 'uncommon' || it.rarity === 'rare'));
+    // v2.2.1 滿包處理：①新掉落是藍白綠 → 直接分解新掉落；
+    // ②新掉落是史詩／傳說 → 分解背包內「戰力最低且未強化」的藍白綠裝；③都沒有 → 新掉落轉成強化石。皆顯示提示。
+    const newMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
+    if (isLowRarityGear(item)) {
+      saveData.enhanceStones = (saveData.enhanceStones || 0) + newMeta.salvageStones;
+      persistSave();
+      if (typeof showToast === 'function') showToast(`🎒 背包已滿！新掉落【${item.name}】已自動分解為 ${newMeta.salvageStones} 顆強化石`);
+      return null;
+    }
+    let lowIdx = -1, lowScore = Infinity;
+    saveData.bag.forEach((it, idx) => {
+      if (isLowRarityGear(it) && !(it.enhance > 0)) {
+        const sc = getGearPowerScore(it);
+        if (sc < lowScore) { lowScore = sc; lowIdx = idx; }
+      }
+    });
     if (lowIdx >= 0) {
       const removed = saveData.bag.splice(lowIdx, 1)[0];
       const meta = GEAR_RARITIES[removed.rarity] || GEAR_RARITIES.common;
       saveData.enhanceStones = (saveData.enhanceStones || 0) + meta.salvageStones;
+      if (typeof showToast === 'function') showToast(`🎒 背包已滿！已自動分解最弱裝備【${removed.name}】（+${meta.salvageStones} 強化石）騰出空間`);
     } else {
-      const meta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
-      saveData.enhanceStones = (saveData.enhanceStones || 0) + meta.salvageStones;
+      saveData.enhanceStones = (saveData.enhanceStones || 0) + newMeta.salvageStones;
       persistSave();
+      if (typeof showToast === 'function') showToast(`🎒 背包已滿且無可分解裝備！新掉落【${item.name}】已轉為 ${newMeta.salvageStones} 顆強化石，請整理背包`);
       return null;
     }
   }
@@ -712,7 +733,8 @@ function salvageLowRarityGear() {
   let stones = 0;
   const kept = [];
   for (const item of saveData.bag) {
-    if (item && (item.rarity === 'common' || item.rarity === 'uncommon' || item.rarity === 'rare')) {
+    // v2.2.1：已強化（+1 以上）的裝備不會被一鍵分解
+    if (item && isLowRarityGear(item) && !(item.enhance > 0)) {
       const meta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
       stones += meta.salvageStones + (item.enhance || 0) * 3;
       count++;
@@ -846,17 +868,49 @@ function addHeroMasteryXp(hid, amt) {
   const next = getHeroMasteryLv(hid);
   if (next > prev) showToast(`⭐ 英雄熟練度升級！Lv.${next}（基礎攻血 +${(next-1)*3}%）`);
 }
+// v2.2.1：存檔數值正規化（Number.isFinite 防 NaN／undefined／字串流入戰鬥計算）
+function safeNum(v, def, min, max) {
+  const n = (typeof v === 'string' && v.trim() !== '') ? Number(v) : v;
+  let r = (typeof n === 'number' && Number.isFinite(n)) ? n : def;
+  if (typeof min === 'number' && r < min) r = min;
+  if (typeof max === 'number' && r > max) r = max;
+  return r;
+}
+function normalizeGearItem(it) {
+  if (!it || typeof it !== 'object' || !it.uid || !GEAR_RARITIES[it.rarity]) return null;
+  const st = (it.stats && typeof it.stats === 'object') ? it.stats : {};
+  return {
+    uid: String(it.uid),
+    name: (typeof it.name === 'string' && it.name) ? it.name : '未知裝備',
+    slot: GEAR_SLOTS.some(s => s.id === it.slot) ? it.slot : 'weapon',
+    rarity: it.rarity,
+    setId: (it.setId && typeof GEAR_SETS !== 'undefined' && GEAR_SETS[it.setId]) ? it.setId : null,
+    ilvl: Math.floor(safeNum(it.ilvl, 1, 1, 9999)),
+    enhance: Math.floor(safeNum(it.enhance, 0, 0, 10)),
+    stats: {
+      atk: safeNum(st.atk, 0, 0), hp: safeNum(st.hp, 0, 0), crit: safeNum(st.crit, 0, 0),
+      spd: safeNum(st.spd, 0, 0), critDmg: safeNum(st.critDmg, 0, 0)
+    }
+  };
+}
 function loadSave() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const p = JSON.parse(raw);
       if (p && typeof p === 'object') {
-        saveData.honor = Number(p.honor) || 0;
-        saveData.bestCombo = Number(p.bestCombo) || 0;
-        saveData.cleared = Array.isArray(p.cleared) ? p.cleared : [];
-        saveData.stars = (p.stars && typeof p.stars === 'object') ? p.stars : {};
-        saveData.talents = Object.assign({ t_atk: 0, t_hp: 0, t_crit: 0, t_rage: 0, t_luck: 0 }, p.talents || {});
+        const oldVer = safeNum(p.saveVersion, 1, 1);
+        saveData.honor = safeNum(p.honor, 0, 0);
+        saveData.bestCombo = safeNum(p.bestCombo, 0, 0);
+        saveData.cleared = Array.isArray(p.cleared) ? p.cleared.filter(n => Number.isFinite(Number(n))).map(Number) : [];
+        saveData.stars = {};
+        if (p.stars && typeof p.stars === 'object') {
+          Object.keys(p.stars).forEach(k => { saveData.stars[k] = Math.floor(safeNum(p.stars[k], 0, 0, 3)); });
+        }
+        saveData.talents = { t_atk: 0, t_hp: 0, t_crit: 0, t_rage: 0, t_luck: 0 };
+        if (p.talents && typeof p.talents === 'object') {
+          Object.keys(saveData.talents).forEach(k => { saveData.talents[k] = Math.floor(safeNum(p.talents[k], 0, 0, 99)); });
+        }
         if (HEROES.some(h => h.id === p.selectedHero)) saveData.selectedHero = p.selectedHero;
         if (HEROES.some(h => h.id === p.partnerHero)) saveData.partnerHero = p.partnerHero;
         if (saveData.partnerHero === saveData.selectedHero) {
@@ -867,19 +921,32 @@ function loadSave() {
         if (p.selectedStage >= 1 && p.selectedStage <= 20) saveData.selectedStage = p.selectedStage;
         if (DIFFICULTIES[p.difficulty]) saveData.difficulty = p.difficulty;
         if (typeof p.affixEnabled === 'boolean') saveData.affixEnabled = p.affixEnabled;
-        if (p.mastery && typeof p.mastery === 'object') saveData.mastery = p.mastery;
+        if (p.mastery && typeof p.mastery === 'object') {
+          saveData.mastery = {};
+          Object.keys(p.mastery).forEach(k => { saveData.mastery[k] = safeNum(p.mastery[k], 0, 0); });
+        }
         // v2.1 RPG 欄位向下相容載入
-        if (typeof p.enhanceStones === 'number' && !isNaN(p.enhanceStones)) saveData.enhanceStones = Math.max(0, Math.floor(p.enhanceStones));
-        if (Array.isArray(p.bag)) saveData.bag = p.bag.filter(it => it && it.uid && GEAR_RARITIES[it.rarity]);
+        if (p.enhanceStones !== undefined) saveData.enhanceStones = Math.floor(safeNum(p.enhanceStones, saveData.enhanceStones, 0));
+        if (Array.isArray(p.bag)) saveData.bag = p.bag.map(normalizeGearItem).filter(Boolean).slice(0, BAG_MAX_SIZE);
         if (p.equipped && typeof p.equipped === 'object') {
           const nextEq = { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null };
           GEAR_SLOTS.forEach(s => {
             const it = p.equipped[s.id];
-            if (it && it.uid && GEAR_RARITIES[it.rarity]) nextEq[s.id] = it;
+            const nit = normalizeGearItem(it);
+            if (nit && nit.slot === s.id) nextEq[s.id] = nit;
           });
           saveData.equipped = nextEq;
         }
-        if (p.heroRpg && typeof p.heroRpg === 'object') saveData.heroRpg = p.heroRpg;
+        if (p.heroRpg && typeof p.heroRpg === 'object') {
+          saveData.heroRpg = {};
+          Object.keys(p.heroRpg).forEach(k => {
+            const r = p.heroRpg[k] || {};
+            saveData.heroRpg[k] = { lv: Math.floor(safeNum(r.lv, 1, 1, HERO_RPG_MAX_LV)), exp: Math.floor(safeNum(r.exp, 0, 0)) };
+          });
+        }
+        // 舊版（v1）存檔升版：寫回最新 saveVersion
+        saveData.saveVersion = SAVE_VERSION;
+        if (oldVer < SAVE_VERSION) { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saveData)); } catch (e) {} }
       }
     }
   } catch (e) {}

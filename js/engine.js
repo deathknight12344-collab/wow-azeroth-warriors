@@ -279,6 +279,9 @@ function resolveObstacleCollision(ent, obstacles, isEnemy) {
   let slamDmg = 0;
   const erx = isEnemy ? 26 : 24;
   const ery = isEnemy ? 16 : 15;
+  // v2.2.1：兩輪推出檢查，避免被夾在兩根相鄰石柱間時推出 A 又陷進 B 而來回抖動
+  for (let pass = 0; pass < 2; pass++) {
+    let movedThisPass = false;
   for (let i = 0; i < obstacles.length; i++) {
     const obs = obstacles[i];
     if (!obs) continue;
@@ -294,14 +297,16 @@ function resolveObstacleCollision(ent, obstacles, isEnemy) {
         continue;
       }
       collided = true;
+      movedThisPass = true;
       if (ox <= oy) {
         ent.x += dx >= 0 ? ox : -ox;
       } else {
         ent.y += dy >= 0 ? oy : -oy;
       }
-      if (isEnemy && !ent.dead && Math.abs(ent.vx || 0) >= 135 && (ent.wallSlamCd || 0) <= 0) {
+      // v2.2.1：冷卻 ≥ 暈眩時間，且暈眩中不重觸發，避免被反覆撞牆無限暈眩
+      if (isEnemy && !ent.dead && Math.abs(ent.vx || 0) >= 135 && (ent.wallSlamCd || 0) <= 0 && (ent.stunTimer || 0) <= 0) {
         wallSlam = true;
-        ent.wallSlamCd = 0.75;
+        ent.wallSlamCd = 2.2;
         obs.hitFlash = 0.25;
         ent.vx = -ent.vx * 0.35;
         ent.stunTimer = Math.max(ent.stunTimer || 0, 1.5);
@@ -319,7 +324,37 @@ function resolveObstacleCollision(ent, obstacles, isEnemy) {
       }
     }
   }
+    if (!movedThisPass) break;
+  }
   return { collided, wallSlam, slamDmg };
+}
+
+// v2.2.1：判斷點位是否落在實心 3D 障礙物（石柱／路障）內
+function isPointInSolidObstacle(x, y, rx, ry) {
+  if (!Array.isArray(G.obstacles)) return false;
+  for (let i = 0; i < G.obstacles.length; i++) {
+    const obs = G.obstacles[i];
+    if (!obs || !obs.solid) continue;
+    if (Math.abs(x - obs.x) < obs.w * 0.5 + (rx || 0) && Math.abs(y - obs.y) < obs.d * 0.5 + (ry || 0)) return true;
+  }
+  return false;
+}
+
+// v2.2.1：在戰區與車道範圍內，找出最接近目標、且不在石柱內的生成點（找不到則回傳原點）
+function findFreeSpawnSpot(x, y, rx, ry, minX, maxX, minY, maxY) {
+  const clampX = (v) => Math.max(minX, Math.min(maxX, v));
+  const clampY = (v) => Math.max(minY, Math.min(maxY, v));
+  const sx = clampX(x), sy = clampY(y);
+  if (!isPointInSolidObstacle(sx, sy, rx, ry)) return { x: sx, y: sy };
+  for (let r = 1; r <= 8; r++) {
+    for (let k = 0; k < 8; k++) {
+      const ang = (k / 8) * Math.PI * 2;
+      const cx = clampX(sx + Math.cos(ang) * r * 70);
+      const cy = clampY(sy + Math.sin(ang) * r * 40);
+      if (!isPointInSolidObstacle(cx, cy, rx, ry)) return { x: cx, y: cy };
+    }
+  }
+  return { x: sx, y: sy };
 }
 
 function initStage(keepPlayerProgress) {
@@ -798,17 +833,23 @@ function triggerBossSignatureMechanic(boss, forcedType) {
     };
     G.bossMechs.push(mechObj);
   } else if (mType === 'sons_of_flame') {
-    const coreX = Math.max(G.lockMinX + 260, Math.min(G.lockMaxX - 260, G.lockMinX + CANVAS_W * 0.5));
+    // v2.2.1：火核與烈焰之子生成點避開 3D 石柱
+    const coreSpot = findFreeSpawnSpot(
+      Math.max(G.lockMinX + 260, Math.min(G.lockMaxX - 260, G.lockMinX + CANVAS_W * 0.5)), 545, 70, 40,
+      G.lockMinX + 260, G.lockMaxX - 260, LANE_TOP + 40, LANE_BOTTOM - 40
+    );
+    const coreX = coreSpot.x;
+    const coreY = coreSpot.y;
     mechObj = {
       type: 'flame_core', name: def.name, state: 'active',
-      x: coreX, y: 545, timer: 10.0, maxTimer: 10.0, color, bossRef: boss, dmg: Math.round(dmg * 1.45)
+      x: coreX, y: coreY, timer: 10.0, maxTimer: 10.0, color, bossRef: boss, dmg: Math.round(dmg * 1.45)
     };
     G.bossMechs.push(mechObj);
     const spawnPos = [
       { x: Math.max(G.lockMinX + 70, coreX - 360), y: LANE_TOP + 55 },
       { x: Math.min(G.lockMaxX - 70, coreX + 360), y: 545 },
       { x: Math.max(G.lockMinX + 70, coreX - 320), y: LANE_BOTTOM - 45 }
-    ];
+    ].map((sp) => findFreeSpawnSpot(sp.x, sp.y, 30, 20, G.lockMinX + 70, G.lockMaxX - 70, LANE_TOP + 30, LANE_BOTTOM - 30));
     spawnPos.forEach((sp, idx) => {
       const mHp = Math.round(420 + (st ? st.id : 1) * 45);
       G.enemies.push({
@@ -820,7 +861,7 @@ function triggerBossSignatureMechanic(boss, forcedType) {
         state: 'idle', stateTimer: 0, aiCd: 1, hitFlash: 0, stunTimer: 0, freezeTimer: 0,
         burnTimer: 0, chillTimer: 0, shockTimer: 0, poisonTimer: 0,
         scale: 0.78, stridePhase: idx, dead: false, enteredArena: true, spawnAge: 1,
-        coreTargetX: coreX, coreTargetY: 545
+        coreTargetX: coreX, coreTargetY: coreY
       });
     });
   } else if (mType === 'dark_glare') {
@@ -852,8 +893,14 @@ function triggerBossSignatureMechanic(boss, forcedType) {
     };
     G.bossMechs.push(mechObj);
   } else if (mType === 'phoenix_egg') {
-    const ex = Math.max(G.lockMinX + 180, Math.min(G.lockMaxX - 180, boss.x - 170));
-    const ey = Math.max(LANE_TOP + 45, Math.min(LANE_BOTTOM - 45, 545));
+    // v2.2.1：火蛋避開 3D 石柱，並預留玩家可站位的距離
+    const eggSpot = findFreeSpawnSpot(
+      Math.max(G.lockMinX + 180, Math.min(G.lockMaxX - 180, boss.x - 170)),
+      Math.max(LANE_TOP + 45, Math.min(LANE_BOTTOM - 45, 545)), 60, 36,
+      G.lockMinX + 180, G.lockMaxX - 180, LANE_TOP + 45, LANE_BOTTOM - 45
+    );
+    const ex = eggSpot.x;
+    const ey = eggSpot.y;
     const eHp = Math.round(580 + (st ? st.id : 1) * 60);
     mechObj = {
       kind: 'mech_egg', key: 'wow_prop_fel_brazier',
@@ -862,7 +909,7 @@ function triggerBossSignatureMechanic(boss, forcedType) {
       spd: 0, range: 0, rangedMob: false, state: 'idle', stateTimer: 0, aiCd: 99,
       hitFlash: 0, stunTimer: 0, freezeTimer: 0, burnTimer: 0, chillTimer: 0, shockTimer: 0, poisonTimer: 0,
       scale: 0.95, stridePhase: 0, dead: false, enteredArena: true, spawnAge: 1,
-      eggTimer: 8.5, maxEggTimer: 8.5, bossRef: boss, mechDmg: Math.round(dmg * 1.25)
+      eggTimer: 8.5, maxEggTimer: 8.5, bossRef: boss, mechDmg: Math.round(dmg * 1.25), noKnockback: true
     };
     G.enemies.push(mechObj);
   } else if (mType === 'ice_tomb') {
@@ -1620,7 +1667,7 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
 
   const pushDir = (e.x >= p.x) ? 1 : -1;
   const hasSuperArmor = (e.maxArmor > 0 && e.armor > 0);
-  if (!hasSuperArmor && e.kind !== 'boss') {
+  if (!hasSuperArmor && e.kind !== 'boss' && !e.noKnockback) {
     e.vx = pushDir * (knockLaunch ? 260 : 105);
     if (e.z > 10) e.vz = Math.max(e.vz, 235);
     else if (knockLaunch) e.vz = 330;
@@ -1723,6 +1770,8 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
       spawnGearDrop(e.x - 30, e.y, 'boss');
       spawnGearDrop(e.x + 30, e.y, 'boss');
       G.bossMechs = [];
+      // v2.2.1：魔王死亡時一併解除玩家的寒冰墳墓冰凍，避免通關演出期間仍被凍住
+      [G.player, G.player2].forEach(pp => { if (pp) { pp.iceTombTimer = 0; pp.iceTombHp = 0; } });
       G.activeMechHint = '';
       G.activeMechHintTimer = 0;
       G.hitstop = 0.09;
@@ -1913,7 +1962,7 @@ function damagePlayer(rawDmg, attacker, targetPlayer) {
       p.reviveProg = 0;
       p.bleedoutTimer = 15.0;
       showToast(`⚠️ ${p.def.name} 瀕死倒地（15 秒）！隊友靠近停留 2.5 秒即可拉起復活！`);
-      if (G.player.downed && G.player2.downed) finishRun(false);
+      if (G.player.downed && G.player2.downed && G.state === 'playing') finishRun(false);
     } else {
       finishRun(false);
     }
@@ -1978,6 +2027,7 @@ function onStageCleared() {
 
 
 function finishRun(victory) {
+  if (G.state === 'result') return; // v2.2.1：已結算則不重複結算（雙倒／失血同幀觸發防呆）
   resetInputs();
   G.state = 'result';
   saveData.honor += G.earnedHonor;
@@ -2138,6 +2188,16 @@ function updateHeroUnit(p, ix, iy, dt, isBossP3) {
 
 function updateAiCoopBuddy(p2, dt) {
   if (!p2 || p2.downed) return { ix: 0, iy: 0 };
+  // v2.2.1：AI 掙脫寒冰墳墓加 0.25 秒間隔（原本每幀連點，約 3 幀就破冰）
+  if (p2.iceTombTimer > 0) {
+    p2._aiIceCd = (p2._aiIceCd || 0) - dt;
+    if (p2._aiIceCd <= 0) {
+      p2._aiIceCd = 0.25;
+      triggerHeroAction(p2, 'wep1');
+    }
+    return { ix: 0, iy: 0 };
+  }
+  p2._aiIceCd = 0;
   if (G.player && G.player.downed) {
     const dx = G.player.x - p2.x, dy = G.player.y - p2.y;
     const d = Math.hypot(dx, dy) || 1;
@@ -2360,7 +2420,14 @@ function update(dt) {
     // v2.2 雙人瀕死倒地（15 秒失血）＋靠近 2.5 秒圓形戰復讀條（回復 45% HP）
     [[G.player, G.player2], [G.player2, G.player]].forEach(([downedP, rescuer]) => {
       if (!downedP.downed) return;
-      const rescuing = !rescuer.downed && Math.hypot(downedP.x - rescuer.x, downedP.y - rescuer.y) < 95;
+      const inReach = !rescuer.downed && Math.hypot(downedP.x - rescuer.x, downedP.y - rescuer.y) < 95;
+      // v2.2.1：救援者被冰凍／受擊震退／閃避／格擋（被控或位移）時讀條中斷並歸零；離開範圍同樣歸零
+      const rescuerBusy = inReach && ((rescuer.iceTombTimer || 0) > 0 || (rescuer.hurtRecoverTimer || 0) > 0 || rescuer.state === 'dodge' || (rescuer.stunTimer || 0) > 0);
+      const rescuing = inReach && !rescuerBusy;
+      if (!rescuing && (downedP.reviveProg || 0) > 0) {
+        downedP.reviveProg = 0;
+        if (rescuerBusy) spawnFloatText('❌ 戰復中斷', downedP.x, downedP.y - 150, '#fca5a5', false);
+      }
       if (rescuing) {
         downedP.reviveProg += dt;
         if (downedP.reviveProg >= 2.5) {
@@ -2791,6 +2858,19 @@ function update(dt) {
       e.x += (cdx / cdist) * e.spd * worldDt;
       e.y += (cdy / cdist) * e.spd * 0.7 * worldDt;
       e.stridePhase += worldDt * 10;
+      // v2.2.1：套用 3D 障礙碰撞，被石柱擋住時沿 Z 軸繞行；並限制在戰區與車道內
+      if (resolveObstacleCollision(e, G.obstacles, true).collided) {
+        let nearObs = null, nearD = 1e9;
+        G.obstacles.forEach((ob) => {
+          if (!ob || !ob.solid) return;
+          const dd = Math.hypot(ob.x - e.x, ob.y - e.y);
+          if (dd < nearD) { nearD = dd; nearObs = ob; }
+        });
+        if (nearObs) e.y += (e.y >= nearObs.y ? 1 : -1) * e.spd * 1.3 * worldDt;
+        resolveObstacleCollision(e, G.obstacles, true);
+      }
+      e.x = Math.max(G.lockMinX + 35, Math.min(G.lockMaxX - 35, e.x));
+      e.y = Math.max(LANE_TOP, Math.min(LANE_BOTTOM, e.y));
       if (cdist < 44) {
         const coreIdx = G.bossMechs.findIndex(m => m.type === 'flame_core');
         const cDmg = coreIdx >= 0 ? G.bossMechs[coreIdx].dmg : 120;

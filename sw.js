@@ -1,23 +1,31 @@
 'use strict';
 
-const CACHE_NAME = 'wow-azeroth-warriors-v2.2';
+const CACHE_NAME = 'wow-azeroth-warriors-v2.2.1';
+const APP_VER = '2.2.1';
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './css/style.css',
-  './js/config.js',
-  './js/assets_loader.js',
-  './js/audio.js',
-  './js/net.js',
-  './js/engine.js',
-  './js/ui.js'
+  './js/config.js?v=' + APP_VER,
+  './js/assets_loader.js?v=' + APP_VER,
+  './js/audio.js?v=' + APP_VER,
+  './js/net.js?v=' + APP_VER,
+  './js/engine.js?v=' + APP_VER,
+  './js/ui.js?v=' + APP_VER
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_ASSETS))
+      // v2.2.1：逐一以 cache:'reload' 繞過瀏覽器 HTTP 快取，避免 install 時寫入舊版檔案造成新舊混合
+      .then((cache) => Promise.all(
+        CORE_ASSETS.map((url) =>
+          fetch(new Request(url, { cache: 'reload' }))
+            .then((res) => (res && res.ok ? cache.put(url, res) : null))
+            .catch(() => {})
+        )
+      ))
       .catch(() => {})
       .then(() => self.skipWaiting())
   );
@@ -44,8 +52,10 @@ self.addEventListener('fetch', (event) => {
   }
   if (url.origin !== self.location.origin) return;
 
+  // 導航請求（index.html）一律重新驗證，避免 HTTP 快取拿到舊版入口頁
+  const netReq = req.mode === 'navigate' ? new Request(req, { cache: 'no-cache' }) : req;
   event.respondWith(
-    fetch(req)
+    fetch(netReq)
       .then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
@@ -53,6 +63,6 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
+      .catch(() => caches.match(req, { ignoreSearch: true }).then((cached) => cached || caches.match('./index.html')))
   );
 });

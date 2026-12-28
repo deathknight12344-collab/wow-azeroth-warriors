@@ -338,7 +338,17 @@ const NET = {
       this.updateStatusUi('⚠️ 房號連線異常，建議改用「📋 零伺服器直連碼」分頁！', '#ff8787');
     });
   },
+  // v2.2.1：房號模式依賴外部 PeerJS（跨域 CDN，Service Worker 不快取），離線時明確提示改用直連碼／本機雙分頁
+  _isOffline() {
+    return (typeof navigator !== 'undefined' && navigator.onLine === false);
+  },
+  _notifyOfflineRoom() {
+    this.updateStatusUi('📴 目前離線：「4 碼房號」需要網路與 PeerJS 模組，請連線後再試，或改用「📋 零伺服器直連碼」（同 Wi-Fi 可離線）／「🧪 本機雙分頁測試」', '#fbbf24');
+    showToast('📴 離線中：房號連線不可用，請改用直連碼或本機雙分頁測試');
+    if (typeof switchCoopTab === 'function') switchCoopTab('direct');
+  },
   hostRoom() {
+    if (this._isOffline()) { this._notifyOfflineRoom(); return; }
     if (typeof window.Peer === 'undefined') {
       this.updateStatusUi('⏳ 正在載入 PeerJS 房號模組…', '#7dd3fc');
       this._ensurePeerJs(() => this.hostRoom(), () => {
@@ -380,6 +390,7 @@ const NET = {
       showToast('⚠️ 請輸入 4 碼數字房號！');
       return;
     }
+    if (this._isOffline()) { this._notifyOfflineRoom(); return; }
     if (typeof window.Peer === 'undefined') {
       this.updateStatusUi('⏳ 正在載入 PeerJS 房號模組…', '#7dd3fc');
       this._ensurePeerJs(() => this.joinRoom(code), () => {
@@ -438,6 +449,9 @@ const NET = {
     } else if (d.type === 'input') {
       this.p2Input.ix = Number(d.ix) || 0;
       this.p2Input.iy = Number(d.iy) || 0;
+    } else if (d.type === 'pause_req') {
+      // v2.2.1：Client 暫停／繼續請求交由 Host 統一處理（避免 Client 本地暫停而 Host 繼續跑）
+      if (G.state === 'playing' || G.state === 'paused') togglePause();
     } else if (d.type === 'act' && G.player2) {
       triggerHeroAction(G.player2, d.act);
     }

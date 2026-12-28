@@ -266,7 +266,11 @@ function resetInputs() {
   if (G.player) { G.player.charging = false; G.player.chargeTime = 0; }
 }
 window.addEventListener('blur', resetInputs);
-window.addEventListener('pointerdown', () => audio.unlock(), { passive: true });
+// v2.2.1：手機首次互動解鎖音訊——補上 touchstart／touchend／click（部分 iOS/Android 瀏覽器不把 pointerdown 視為有效手勢）；
+// 不使用 once，持續到成功播放為止（unlock 內部對已解鎖狀態是冪等的）
+['pointerdown', 'touchstart', 'touchend', 'click'].forEach((evt) => {
+  window.addEventListener(evt, () => audio.unlock(), { passive: true });
+});
 
 window.addEventListener('keydown', (e) => {
   audio.unlock();
@@ -1005,6 +1009,12 @@ function returnToLobby(fromRemote) {
 }
 
 function togglePause() {
+  // v2.2.1：連線 Client 不可只暫停自己（Host 會繼續跑），改為向 Host 發送暫停／繼續請求
+  if (NET.role === 'client' && NET.connected && (G.state === 'playing' || G.state === 'paused')) {
+    NET.send({ type: 'pause_req' });
+    showToast('⏸️ 已向 Host 發送暫停／繼續請求');
+    return;
+  }
   if (G.state === 'playing') {
     resetInputs();
     G.state = 'paused';
@@ -1215,6 +1225,14 @@ function bindEvents() {
   const btnSalLow = document.getElementById('btnSalvageLow');
   if (btnSalLow) {
     btnSalLow.addEventListener('click', () => {
+      const cands = (saveData.bag || []).filter(it => isLowRarityGear(it) && !(it.enhance > 0));
+      const keptEnh = (saveData.bag || []).filter(it => isLowRarityGear(it) && it.enhance > 0).length;
+      if (cands.length === 0) {
+        showToast(keptEnh > 0 ? `背包內無可分解的未強化藍白綠裝（${keptEnh} 件已強化裝備已保留）` : '背包內無可分解的藍白綠裝（已保留史詩／傳說）');
+        return;
+      }
+      const okGo = (typeof confirm === 'function') ? confirm(`♻️ 確定要分解 ${cands.length} 件未強化的藍／白／綠裝嗎？\n（史詩／傳說與已強化 +N 裝備不會被分解，此動作無法復原）`) : true;
+      if (!okGo) return;
       const res = salvageLowRarityGear();
       if (res.count > 0) {
         audio.playSfx('sfx_reload_mag');
@@ -1360,6 +1378,9 @@ if (typeof window !== 'undefined') {
     getHeroRpgInfo, grantHeroRpgExp, generateBattleQuests,
     generateStageObstacles, resolveObstacleCollision, spawnGearDrop, renderGearTab,
     BOSS_MECHANICS, triggerBossSignatureMechanic, triggerAzerothResonance,
-    computeCoopMvp, buildCoopMvpHtml, triggerRandomCorridorEncounter, damageCaptiveCage
+    computeCoopMvp, buildCoopMvpHtml, triggerRandomCorridorEncounter, damageCaptiveCage,
+    // v2.2.1
+    isPointInSolidObstacle, findFreeSpawnSpot, loadSave, normalizeGearItem, STORAGE_KEY, SAVE_VERSION,
+    finishRun, togglePause, isLowRarityGear, BAG_MAX_SIZE
   };
 }
