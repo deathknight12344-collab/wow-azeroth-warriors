@@ -101,7 +101,14 @@ const G = {
   encounterTriggered: false,
   encounterWave: 2,
   captiveCage: null,
-  captiveNpc: null
+  captiveNpc: null,
+  // v2.4 純本地街機打擊頓幀／鏡頭震動（絕不寫入網路快照）
+  visualHitstop: 0,
+  shakeAmp: 0,
+  shakeX: 0,
+  shakeY: 0,
+  bossFightStartSec: 0,
+  _clientResShakeDone: false
 };
 
 // ================= v2.1 離屏預繪稀有度光環（純漸層繪製） =================
@@ -129,6 +136,74 @@ function createRarityAuraCanvas(r, g, b) {
 }
 const epicAuraCanvas = createRarityAuraCanvas(192, 132, 252);
 const legendaryAuraCanvas = createRarityAuraCanvas(251, 146, 60);
+
+// v2.4 離屏預繪榮耀稱號腳底光環（純漸層繪製）
+const _titleAuraCache = {};
+function createTitleAuraCanvas(r, g, b) {
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  const c = document.createElement('canvas');
+  c.width = 180;
+  c.height = 80;
+  const gctx = c.getContext && c.getContext('2d');
+  if (!gctx) return c;
+  const grad = gctx.createRadialGradient(90, 40, 12, 90, 40, 84);
+  grad.addColorStop(0, `rgba(${r},${g},${b},0.28)`);
+  grad.addColorStop(0.55, `rgba(${r},${g},${b},0.10)`);
+  grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  gctx.fillStyle = grad;
+  gctx.beginPath();
+  gctx.ellipse(90, 40, 84, 34, 0, 0, Math.PI * 2);
+  gctx.fill();
+  gctx.strokeStyle = `rgba(${r},${g},${b},0.36)`;
+  gctx.lineWidth = 1.5;
+  gctx.beginPath();
+  gctx.ellipse(90, 40, 68, 26, 0, 0, Math.PI * 2);
+  gctx.stroke();
+  return c;
+}
+function getTitleAuraCanvas(titleDef) {
+  if (!titleDef || !titleDef.id) return null;
+  if (_titleAuraCache[titleDef.id]) return _titleAuraCache[titleDef.id];
+  const rgb = Array.isArray(titleDef.rgb) ? titleDef.rgb : [250, 204, 21];
+  const c = createTitleAuraCanvas(rgb[0], rgb[1], rgb[2]);
+  _titleAuraCache[titleDef.id] = c;
+  return c;
+}
+
+// v2.4 純本地視覺回饋：打擊頓幀（30~55ms）與微幅鏡頭座標震動（不影響網路快照）
+function triggerImpactFeedback(hitstopMs, shakeAmp) {
+  if (typeof userSettings !== 'undefined' && !userSettings.impactFeedback) return false;
+  const hsSec = Math.max(0.030, Math.min(0.055, (hitstopMs || 40) / 1000));
+  G.visualHitstop = Math.max(G.visualHitstop || 0, hsSec);
+  const nextAmp = Math.min(12, Math.max(0, shakeAmp || 0));
+  G.shakeAmp = Math.max(G.shakeAmp || 0, nextAmp);
+  if (G.shakeAmp > 0) {
+    G.shakeX = (Math.random() * 2 - 1) * G.shakeAmp;
+    G.shakeY = (Math.random() * 2 - 1) * G.shakeAmp * 0.7;
+  }
+  return true;
+}
+
+function decayImpactFeedback(dt) {
+  const d = Math.max(0, dt || 0);
+  if ((G.visualHitstop || 0) > 0) {
+    G.visualHitstop = Math.max(0, G.visualHitstop - d);
+  }
+  if ((G.shakeAmp || 0) > 0) {
+    G.shakeAmp = Math.max(0, G.shakeAmp - d * 28);
+    if (G.shakeAmp <= 0.05) {
+      G.shakeAmp = 0;
+      G.shakeX = 0;
+      G.shakeY = 0;
+    } else {
+      G.shakeX = (Math.random() * 2 - 1) * G.shakeAmp;
+      G.shakeY = (Math.random() * 2 - 1) * G.shakeAmp * 0.7;
+    }
+  } else {
+    G.shakeX = 0;
+    G.shakeY = 0;
+  }
+}
 
 function getDiff() { return DIFFICULTIES[saveData.difficulty] || DIFFICULTIES.normal; }
 
@@ -319,6 +394,12 @@ function resolveObstacleCollision(ent, obstacles, isEnemy) {
           G.totalDamage += slamDmg;
           G.wallSlamsRun = (G.wallSlamsRun || 0) + 1;
         }
+        if (typeof saveData !== 'undefined') {
+          saveData.totalWallSlams = (saveData.totalWallSlams || 0) + 1;
+          if (typeof checkAndUnlockTitles === 'function') checkAndUnlockTitles();
+          if (typeof persistSave === 'function') persistSave();
+        }
+        triggerImpactFeedback(48, 8);
         if (typeof audio !== 'undefined' && audio.playSfx) audio.playSfx('sfx_shield_break');
         if (typeof spawnVfx === 'function') spawnVfx('vfx_crit_slash', ent.x, ent.y - 75, 190, 0.32, true);
         if (typeof spawnFloatText === 'function') spawnFloatText(`💥 WALL SLAM! +${slamDmg}`, ent.x, ent.y - 175, '#fb923c', true);
@@ -432,6 +513,12 @@ function initStage(keepPlayerProgress) {
   G.vfxList = [];
   G.floatTexts = [];
   G.hitstop = 0;
+  G.visualHitstop = 0;
+  G.shakeAmp = 0;
+  G.shakeX = 0;
+  G.shakeY = 0;
+  G.bossFightStartSec = 0;
+  G._clientResShakeDone = false;
   G.slowMoTimer = 0;
   G.flashAlpha = 0;
 
@@ -557,6 +644,7 @@ function spawnMob(mobKey, x, y, scale, kind, aura) {
 function spawnBoss() {
   if (G.bossSpawned) return;
   G.bossSpawned = true;
+  G.bossFightStartSec = G.runSeconds || 0;
   const st = currentStageDef();
   const diff = getDiff();
   const isRealBoss = !!st.boss;
@@ -952,7 +1040,8 @@ function triggerAzerothResonance(p1, p2) {
   G.resonanceBanner = `⚡ 艾澤拉斯共鳴：${a.def.name} × ${b.def.name}！⚡`;
   G.flashAlpha = 0.55;
   G.flashColor = '#ffe066';
-  G.hitstop = 0.09;
+  triggerImpactFeedback(55, 11);
+  if ((!NET || !NET.connected) && (typeof userSettings === 'undefined' || userSettings.impactFeedback)) G.hitstop = 0.055;
   a.invuln = Math.max(a.invuln || 0, 1.5);
   b.invuln = Math.max(b.invuln || 0, 1.5);
   audio.playSfx('sfx_explosion');
@@ -1273,7 +1362,8 @@ function triggerHeroAction(p, type) {
     p.stateTimer = 0.52;
     p.invuln = 0.75;
     p.activeAttackType = 'wep4';
-    G.hitstop = 0.06;
+    triggerImpactFeedback(50, 8);
+    if ((!NET || !NET.connected) && (typeof userSettings === 'undefined' || userSettings.impactFeedback)) G.hitstop = 0.05;
     G.flashAlpha = 0.36;
     G.flashColor = p.def.color;
     audio.playSfx('sfx_explosion');
@@ -1527,6 +1617,7 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
         if (G.coopStats[sk]) G.coopStats[sk].breaks++;
       }
       audio.playSfx('sfx_shield_break');
+      triggerImpactFeedback(45, 7);
       spawnVfx('vfx_holy_aura', e.x, e.y - 100, 230, 0.42, true);
       spawnFloatText('💥 破甲虛弱！傷害 +60%', e.x, e.y - 245, '#ffd43b', true);
       if (G.armorBreaks >= 5) unlockAchievement('ach_breaker', '破甲大師', 120);
@@ -1640,7 +1731,11 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
   }
   if (G.combo > G.maxComboRun) G.maxComboRun = G.combo;
   if (G.combo > saveData.bestCombo) saveData.bestCombo = G.combo;
-  if (G.combo >= 100) unlockAchievement('ach_100combo', '百斬無雙', 180);
+  if (isCrit && isUltHit) triggerImpactFeedback(38, 6);
+  if (G.combo >= 100) {
+    unlockAchievement('ach_100combo', '百斬無雙', 180);
+    if (typeof checkAndUnlockTitles === 'function') checkAndUnlockTitles();
+  }
 
   if (G.combo === 25 && G.feverTimer <= 0) {
     G.feverTimer = 10.0;
@@ -1771,6 +1866,10 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
     } else if (e.kind === 'boss') {
       spawnGearDrop(e.x - 30, e.y, 'boss');
       spawnGearDrop(e.x + 30, e.y, 'boss');
+      if (typeof recordBossKill === 'function' && typeof BOSS_MECHANICS !== 'undefined' && BOSS_MECHANICS[e.key]) {
+        const fightSec = Math.max(1, Number(((G.runSeconds || 0) - (G.bossFightStartSec || 0)).toFixed(1)));
+        recordBossKill(e.key, fightSec);
+      }
       G.bossMechs = [];
       // v2.2.1：魔王死亡時一併解除玩家的寒冰墳墓冰凍，避免通關演出期間仍被凍住
       [G.player, G.player2].forEach(pp => { if (pp) { pp.iceTombTimer = 0; pp.iceTombHp = 0; } });
@@ -2019,6 +2118,9 @@ function onStageCleared() {
   }
   saveData.honor += G.earnedHonor + Math.round(90 * getDiff().honorMul);
   G.earnedHonor = 0;
+  if (saveData.difficulty === 'mythic') saveData.mythicCleared = true;
+  if (G.mode === 'bossrush' && G.bossRushIdx >= G.bossRushList.length - 1) saveData.bossRushCleared = true;
+  if (typeof checkAndUnlockTitles === 'function') checkAndUnlockTitles();
   persistSave();
 
   const isFinal = (G.mode === 'campaign' && G.stageIdx >= STAGES.length - 1) ||
@@ -2439,10 +2541,18 @@ function update(dt) {
   if (G.state !== 'playing') return;
   if (NET.role === 'client' && NET.connected) {
     // v2.2.2：Client 端也遞減合體無雙橫幅與全螢幕閃光計時器
+    decayImpactFeedback(dt);
     if (G.flashAlpha > 0) G.flashAlpha = Math.max(0, G.flashAlpha - dt * 1.4);
     if (G.resonanceTimer > 0) {
+      if (G.resonanceTimer > 2.2 && !G._clientResShakeDone) {
+        G._clientResShakeDone = true;
+        triggerImpactFeedback(55, 10);
+      }
       G.resonanceTimer = Math.max(0, G.resonanceTimer - dt);
-      if (G.resonanceTimer <= 0) G.resonanceBanner = '';
+      if (G.resonanceTimer <= 0) {
+        G.resonanceBanner = '';
+        G._clientResShakeDone = false;
+      }
     }
     let cix = 0, ciy = 0;
     if (keys['a'] || keys['arrowleft']) cix -= 1;
@@ -2467,6 +2577,7 @@ function update(dt) {
   if (!G.player) return;
   if (G.qaSpeed) dt *= 1.5;
   G.runSeconds += dt;
+  decayImpactFeedback(dt);
 
   if (G.hitstop > 0) { G.hitstop -= dt; return; }
   if (G.bossClearTimer > 0) {
@@ -2652,6 +2763,11 @@ function update(dt) {
           downedP.bleedoutTimer = 0;
           downedP.hp = Math.round(downedP.maxHp * 0.45);
           downedP.invuln = 2.2;
+          if (typeof saveData !== 'undefined') {
+            saveData.totalRevives = (saveData.totalRevives || 0) + 1;
+            if (typeof checkAndUnlockTitles === 'function') checkAndUnlockTitles();
+            if (typeof persistSave === 'function') persistSave();
+          }
           spawnVfx('vfx_holy_aura', downedP.x, downedP.y - 80, 220, 0.45, true);
           audio.playSfx('sfx_loot_levelup');
           showToast(`💚 ${rescuer.def.name} 戰復成功！${downedP.def.name} 回復 45% 生命！`);
@@ -3349,7 +3465,7 @@ function drawPlayerStatusOverlay(sx, y, opts) {
     ctx.fillText(`🧊 連點掙脫 (${opts.iceTombHp || 0})`, sx, y - 208);
     ctx.restore();
   }
-  if (!opts.showLabel && !opts.downed) return;
+  if (!opts.showLabel && !opts.downed && !opts.titleText) return;
   ctx.save();
   if (opts.downed) {
     const pct = Math.max(0, Math.min(1, (opts.reviveProg || 0) / 2.5));
@@ -3364,10 +3480,21 @@ function drawPlayerStatusOverlay(sx, y, opts) {
     ctx.fillStyle = '#fde047';
     ctx.fillText(pct > 0 ? `💚 戰復 ${Math.round(pct * 100)}%` : `💀 瀕死 ${Math.ceil(opts.bleedoutTimer || 0)}s`, sx, cy - 28);
   } else {
-    ctx.font = '900 13px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillStyle = opts.labelColor || '#ffe066';
-    ctx.fillText(opts.label || 'P1', sx, y - 218);
+    if (opts.showLabel) {
+      ctx.font = '900 13px sans-serif';
+      ctx.fillStyle = opts.labelColor || '#ffe066';
+      ctx.fillText(opts.label || 'P1', sx, y - 218);
+    }
+    if (opts.titleText) {
+      const ty = opts.showLabel ? y - 238 : y - 218;
+      ctx.font = '900 12px sans-serif';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0,0,0,0.86)';
+      ctx.strokeText(opts.titleText, sx, ty);
+      ctx.fillStyle = opts.titleColor || '#facc15';
+      ctx.fillText(opts.titleText, sx, ty);
+    }
   }
   ctx.restore();
 }
@@ -3399,6 +3526,8 @@ function drawResonanceAndFlashOverlay() {
 }
 
 function renderClientSnapshot(s) {
+  ctx.save();
+  if ((G.shakeAmp || 0) > 0) ctx.translate(Math.round(G.shakeX || 0), Math.round(G.shakeY || 0));
   const st = currentStageDef();
   const bgImg = getImg(st.bg);
   if (bgImg && bgImg.complete) {
@@ -3492,6 +3621,7 @@ function renderClientSnapshot(s) {
     ctx.beginPath(); ctx.arc(pj.x - s.camX, pj.y - 80, pj.r, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   });
+  ctx.restore();
   drawResonanceAndFlashOverlay();
 }
 
@@ -3763,6 +3893,9 @@ function render() {
   ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
   if (NET.role === 'client' && NET.remoteSnapshot) { renderClientSnapshot(NET.remoteSnapshot); return; }
 
+  ctx.save();
+  if ((G.shakeAmp || 0) > 0) ctx.translate(Math.round(G.shakeX || 0), Math.round(G.shakeY || 0));
+
   const st = currentStageDef();
   const bgImg = getImg(st.bg);
   if (bgImg && bgImg.complete && bgImg.naturalWidth) {
@@ -3969,7 +4102,7 @@ function render() {
       if (e.kind === 'boss' && e.isThreeFrame) frame = (e.state === 'windup') ? 'windup' : (e.state === 'strike' ? 'strike' : 'idle');
       else if (e.state === 'windup' || e.state === 'strike') frame = 'attack';
       const img = getImg(`${e.key}_${frame}`) || getImg(`${e.key}_idle`);
-      const bob = (e.state === 'idle' && e.stunTimer <= 0 && e.freezeTimer <= 0) ? Math.abs(Math.sin(e.stridePhase)) * 5 : 0;
+      const bob = (e.state === 'idle' && e.stunTimer <= 0 && e.freezeTimer <= 0 && (G.visualHitstop || 0) <= 0) ? Math.abs(Math.sin(e.stridePhase)) * 5 : 0;
       const spriteH = 220 * e.scale;
 
       // 菁英光環（遊戲性 #15）
@@ -4022,8 +4155,15 @@ function render() {
       const sx = p.x - G.camX;
       const frame = (p.state === 'windup') ? 'windup' : (p.state === 'strike' ? 'strike' : 'idle');
       const img = getImg(`${p.def.id}_${frame}`) || getImg(`${p.def.id}_idle`);
-      const bob = (p.state === 'idle') ? Math.abs(Math.sin(p.stridePhase)) * 6 : 0;
+      const bob = (p.state === 'idle' && (G.visualHitstop || 0) <= 0) ? Math.abs(Math.sin(p.stridePhase)) * 6 : 0;
       const alpha = p.downed ? 0.38 : ((p.state === 'dodge') ? 0.62 : (p.invuln > 0 && Math.floor(p.invuln * 20) % 2 === 0 ? 0.68 : 1));
+
+      // v2.4 榮耀稱號離屏預繪腳底光環（淡淡光環，純漸層繪製）
+      const eqTitle = (p.slot === 1 && typeof getEquippedTitleDef === 'function') ? getEquippedTitleDef() : null;
+      if (eqTitle) {
+        const tAura = getTitleAuraCanvas(eqTitle);
+        if (tAura) ctx.drawImage(tAura, sx - 90, p.y - 40, 180, 80);
+      }
 
       // v2.1 史詩／傳說裝備離屏預繪光環（純漸層繪製）
       const hiRarity = p.gearBonuses && p.gearBonuses.highestRarity;
@@ -4054,7 +4194,9 @@ function render() {
         bleedoutTimer: p.bleedoutTimer || 0,
         showLabel: !!G.player2,
         label: p.slot === 2 ? (G.p2AiTakeover ? 'AI接管 P2' : 'P2 隊友') : 'P1',
-        labelColor: p.slot === 2 ? '#8ce99a' : '#ffe066'
+        labelColor: p.slot === 2 ? '#8ce99a' : '#ffe066',
+        titleText: eqTitle ? '👑 ' + eqTitle.name : '',
+        titleColor: eqTitle ? eqTitle.color : '#facc15'
       });
     }
   }
@@ -4111,6 +4253,7 @@ function render() {
     });
     ctx.restore();
   }
+  ctx.restore();
   drawResonanceAndFlashOverlay();
 }
 

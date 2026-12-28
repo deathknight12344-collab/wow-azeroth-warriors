@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0a0c12">
 <link rel="manifest" href="manifest.json">
-<title>魔獸經典團本：艾澤拉斯無雙 v2.3</title>
+<title>魔獸經典團本：艾澤拉斯無雙 v2.4</title>
 <link rel="stylesheet" href="css/style.css">
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
 <script>window.addEventListener("load",function(){if(typeof window.Peer==="undefined"){var _ps=document.createElement("script");_ps.src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js";document.head.appendChild(_ps);}});</script>
@@ -17,13 +17,13 @@
 <div id="app">
   <canvas id="gameCanvas" width="1280" height="720"></canvas>
 </div>
-<div id="buildWatermark">BUILD v2.3</div>
+<div id="buildWatermark">BUILD v2.4</div>
 <div id="toastMsg"></div>
 
 <!-- v2.2 TIER 0 ASSET LOADING OVERLAY -->
 <div id="assetLoadingScreen" class="screen-overlay active">
   <div class="loading-box">
-    <div class="loading-title">⚔️ 艾澤拉斯無雙 v2.3</div>
+    <div class="loading-title">⚔️ 艾澤拉斯無雙 v2.4</div>
     <div id="loadingStatusText">正在載入艾澤拉斯核心素材…</div>
     <div class="loading-bar-track"><div id="loadingBarFill"></div></div>
     <div id="loadingDetailText">準備連線至遠端共用素材庫 (v2.0.0)</div>
@@ -34,7 +34,7 @@
 <div id="lobbyScreen" class="screen-overlay active">
   <div class="lobby-header">
     <div class="lobby-title-block">
-      <div class="game-title">⚔️ 魔獸經典團本：艾澤拉斯無雙 v2.3</div>
+      <div class="game-title">⚔️ 魔獸經典團本：艾澤拉斯無雙 v2.4</div>
       <div class="game-sub">16 魔王專屬團本機制 × 雙人戰復／合體無雙／MVP × 長廊奇遇 × RPG 紙娃娃 × 3D 地形障礙</div>
       <div id="portraitNotice">建議橫持手機／平板享受最佳 2.5D 街機無雙體驗</div>
     </div>
@@ -62,6 +62,7 @@
     <button class="tab-btn" data-tab="stages">② 20 關長廊／無盡／Rush</button>
     <button class="tab-btn" data-tab="coop">③ 👥 雙人連線 (3.5×)</button>
     <button class="tab-btn" data-tab="talents">④ 軍功永久天賦</button>
+    <button class="tab-btn" data-tab="codex">⑤ 📖 圖鑑／稱號／設定</button>
   </div>
 
   <div id="tab-heroes" class="tab-panel active">
@@ -94,8 +95,22 @@
     </div>
     <div id="gearInspector" class="gear-inspector"></div>
     <div class="gear-bag-header">
-      <span>🎒 永久裝備背包（點擊裝備檢視／穿戴／強化／分解）</span>
+      <span>🎒 永久裝備背包（點擊裝備檢視／穿戴／強化／洗詞條／分解）</span>
       <span id="gearBagCount" style="color:var(--muted);font-size:11px;">0/60</span>
+    </div>
+    <div class="gear-bag-controls">
+      <div id="gearFilterBar" class="gear-chip-group">
+        <button class="gear-filter-btn active" data-filter="all">全部</button>
+        <button class="gear-filter-btn" data-filter="legendary">傳說</button>
+        <button class="gear-filter-btn" data-filter="epic">史詩</button>
+        <button class="gear-filter-btn" data-filter="low">藍綠白</button>
+      </div>
+      <div id="gearSortBar" class="gear-chip-group">
+        <span style="font-size:11px;color:var(--muted);">排序：</span>
+        <button class="gear-sort-btn active" data-sort="power">戰力分數</button>
+        <button class="gear-sort-btn" data-sort="rarity">稀有度</button>
+        <button class="gear-sort-btn" data-sort="slot">部位</button>
+      </div>
     </div>
     <div id="gearBagGrid" class="gear-bag-grid"></div>
   </div>
@@ -200,6 +215,60 @@
   <div id="tab-talents" class="tab-panel">
     <div style="font-size:12px;color:var(--muted);">通關、三星評價、成就、藏寶小鬼、懸賞領主與魔王皆可獲得「艾澤拉斯軍功」，永久強化全英雄屬性</div>
     <div id="talentGrid" class="talent-grid"></div>
+  </div>
+
+  <div id="tab-codex" class="tab-panel">
+    <div class="codex-section">
+      <div class="codex-section-head">
+        <span>⚙️ 戰鬥手感與手機觸控設定</span>
+        <button id="btnResetSettings" class="btn btn-sm">↺ 還原預設</button>
+      </div>
+      <div class="settings-grid">
+        <div class="setting-row">
+          <span>打擊回饋</span>
+          <button id="btnToggleImpact" class="toggle-chip on">💥 打擊頓幀與震動：開</button>
+        </div>
+        <div class="setting-row">
+          <label for="sliderTouchScale">觸控按鍵大小：<b id="lblTouchScale">100%</b></label>
+          <input id="sliderTouchScale" type="range" min="85" max="125" step="5" value="100">
+        </div>
+        <div class="setting-row">
+          <label for="sliderTouchOpacity">觸控透明度：<b id="lblTouchOpacity">85%</b></label>
+          <input id="sliderTouchOpacity" type="range" min="40" max="100" step="5" value="85">
+        </div>
+      </div>
+    </div>
+
+    <div class="codex-section">
+      <div class="codex-section-head">
+        <span>💾 跨機存檔轉移</span>
+        <button id="btnExportSaveCode" class="btn btn-sm btn-primary">📋 產生並複製存檔碼</button>
+      </div>
+      <textarea id="saveTransferOut" class="transfer-textarea" rows="2" readonly placeholder="點擊上方按鈕產生 WOW24: 存檔轉移碼，支援中文名稱與跨裝置還原..."></textarea>
+      <textarea id="saveTransferIn" class="transfer-textarea" rows="2" placeholder="貼上 WOW24: 存檔轉移碼..."></textarea>
+      <div style="display:flex;justify-content:flex-end;">
+        <button id="btnImportSaveCode" class="btn btn-sm btn-danger">📥 貼上還原存檔</button>
+      </div>
+    </div>
+
+    <div class="codex-section">
+      <div class="codex-section-head">
+        <span>👑 榮耀稱號（戰場頭頂顯示＋淡淡榮耀腳底光環）</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="equippedTitleSummary" style="font-size:12px;color:var(--gold);font-weight:800;">目前佩戴：未佩戴</span>
+          <button id="btnUnequipTitle" class="btn btn-sm">卸下稱號</button>
+        </div>
+      </div>
+      <div id="titleGrid" class="title-grid"></div>
+    </div>
+
+    <div class="codex-section">
+      <div class="codex-section-head">
+        <span>🐉 16 魔王團本攻略圖鑑</span>
+        <span id="bossCodexProgress" style="font-size:11px;color:var(--muted);">已討伐 0/16</span>
+      </div>
+      <div id="bossCodexGrid" class="boss-codex-grid"></div>
+    </div>
   </div>
 
   <div class="lobby-footer">
@@ -434,16 +503,16 @@
   </div>
 </div>
 
-<script src="js/config.js?v=2.3"></script>
-<script src="js/assets_loader.js?v=2.3"></script>
-<script src="js/audio.js?v=2.3"></script>
-<script src="js/net.js?v=2.3"></script>
-<script src="js/engine.js?v=2.3"></script>
-<script src="js/ui.js?v=2.3"></script>
+<script src="js/config.js?v=2.4"></script>
+<script src="js/assets_loader.js?v=2.4"></script>
+<script src="js/audio.js?v=2.4"></script>
+<script src="js/net.js?v=2.4"></script>
+<script src="js/engine.js?v=2.4"></script>
+<script src="js/ui.js?v=2.4"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function() {
-    navigator.serviceWorker.register('./sw.js?v=2.3', { updateViaCache: 'none' }).catch(function() {});
+    navigator.serviceWorker.register('./sw.js?v=2.4', { updateViaCache: 'none' }).catch(function() {});
   });
 }
 </script>

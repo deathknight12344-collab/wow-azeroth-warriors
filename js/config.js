@@ -90,7 +90,7 @@ const REAL_JUKEBOX_IDS = [
   'raid_sanctum', 'raid_scourge_boss1', 'boss_enrage', 'victory'
 ];
 
-const BUILD_VERSION = 'v2.3';
+const BUILD_VERSION = 'v2.4';
 
 // ================= v2.2 16 大魔王經典團本專屬機制映射表 =================
 const BOSS_MECHANICS = {
@@ -410,7 +410,7 @@ const MERCHANT_ITEMS = [
   { id: 'm_rune', name: '🛡️ 泰坦破甲符文', cost: 110, icon: 'ico_pierce_laser', desc: '本局攻擊 +15%、破甲效率 +35%、減傷 +10%', apply: () => { G.buffs.atkMul += 0.15; G.buffs.armorDmgMul += 0.35; G.buffs.dmgReduce += 0.10; } }
 ];
 
-const SAVE_VERSION = 2; // v2.2.1：存檔結構版本（舊版 tjk_wow_arcade_save_v1 無此欄位視為 v1，載入時自動遷移）
+const SAVE_VERSION = 3; // v2.4：存檔結構版本（新增 16 魔王攻略紀錄、8 榮耀稱號與統計欄位）
 let saveData = {
   saveVersion: SAVE_VERSION,
   honor: 300,
@@ -429,7 +429,15 @@ let saveData = {
   enhanceStones: 30,
   bag: [],
   equipped: { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null },
-  heroRpg: {}
+  heroRpg: {},
+  // v2.4 魔王圖鑑統計與榮耀稱號
+  bossStats: {},
+  unlockedTitles: ['title_novice'],
+  equippedTitle: '',
+  totalWallSlams: 0,
+  totalRevives: 0,
+  bossRushCleared: false,
+  mythicCleared: false
 };
 
 // ================= v2.1 RPG 裝備、套裝、英雄升級與懸賞任務系統 =================
@@ -622,6 +630,9 @@ function addGearToBag(item) {
     }
   }
   saveData.bag.push(item);
+  if (typeof checkAndUnlockTitles === 'function' && (item.rarity === 'epic' || item.rarity === 'legendary')) {
+    checkAndUnlockTitles();
+  }
   persistSave();
   return item;
 }
@@ -723,6 +734,158 @@ function toggleGearLock(uid) {
   found.item.locked = !found.item.locked;
   persistSave();
   return { ok: true, item: found.item, locked: found.item.locked };
+}
+
+// ================= v2.4 鐵匠鋪「洗詞條（重鑄）」與背包篩選排序 =================
+const _pendingReforges = {};
+const REFORGE_COSTS = {
+  common:    { stones: 2,  honor: 20 },
+  uncommon:  { stones: 3,  honor: 35 },
+  rare:      { stones: 5,  honor: 50 },
+  epic:      { stones: 8,  honor: 80 },
+  legendary: { stones: 12, honor: 120 }
+};
+
+function getReforgeCost(item) {
+  const r = (item && item.rarity && REFORGE_COSTS[item.rarity]) ? item.rarity : 'common';
+  return { stones: REFORGE_COSTS[r].stones, honor: REFORGE_COSTS[r].honor };
+}
+
+function getPendingReforge(uid) {
+  return (uid && _pendingReforges[uid]) ? _pendingReforges[uid] : null;
+}
+
+function _rollReforgeStats(target) {
+  const rMeta = GEAR_RARITIES[target.rarity] || GEAR_RARITIES.common;
+  const approxStage = Math.max(1, Math.round(((target.ilvl || 5) - RARITY_ORDER.indexOf(target.rarity) * 4) / 5));
+  const baseScale = (1 + approxStage * 0.11) * rMeta.mul;
+  const vary = () => 0.85 + Math.random() * 0.40; // 0.85x ~ 1.25x
+  const stats = { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0, armorPen: 0 };
+
+  if (target.slot === 'weapon') {
+    stats.atk = Math.max(1, Math.round(11 * baseScale * vary()));
+    stats.crit = Number((0.015 * rMeta.mul * vary()).toFixed(4));
+    stats.critDmg = Number((0.05 * rMeta.mul * vary()).toFixed(3));
+  } else if (target.slot === 'helm') {
+    stats.hp = Math.max(10, Math.round(72 * baseScale * vary()));
+    stats.atk = Math.max(1, Math.round(3 * baseScale * vary()));
+  } else if (target.slot === 'armor') {
+    stats.hp = Math.max(15, Math.round(110 * baseScale * vary()));
+    stats.atk = Math.max(1, Math.round(2 * baseScale * vary()));
+  } else if (target.slot === 'gloves') {
+    stats.atk = Math.max(1, Math.round(7 * baseScale * vary()));
+    stats.crit = Number((0.02 * rMeta.mul * vary()).toFixed(4));
+  } else if (target.slot === 'boots') {
+    stats.hp = Math.max(8, Math.round(48 * baseScale * vary()));
+    stats.spd = Math.max(2, Math.round(10 * rMeta.mul * vary()));
+  } else {
+    stats.atk = Math.max(1, Math.round(6 * baseScale * vary()));
+    stats.hp = Math.max(8, Math.round(45 * baseScale * vary()));
+    stats.crit = Number((0.018 * rMeta.mul * vary()).toFixed(4));
+    stats.critDmg = Number((0.06 * rMeta.mul * vary()).toFixed(3));
+  }
+
+  // 隨機附加 1～2 條副詞條（含破甲、暴擊、暴傷、移速、攻血）
+  const extraPool = ['armorPen', 'crit', 'critDmg', 'spd', 'atk', 'hp'];
+  extraPool.sort(() => Math.random() - 0.5);
+  const extraCount = (target.rarity === 'legendary' || target.rarity === 'epic') ? 2 : 1;
+  for (let i = 0; i < extraCount; i++) {
+    const key = extraPool[i];
+    if (key === 'armorPen') stats.armorPen += Math.max(2, Math.round(4 * rMeta.mul * vary()));
+    else if (key === 'crit') stats.crit = Number((stats.crit + 0.012 * rMeta.mul * vary()).toFixed(4));
+    else if (key === 'critDmg') stats.critDmg = Number((stats.critDmg + 0.04 * rMeta.mul * vary()).toFixed(3));
+    else if (key === 'spd') stats.spd += Math.max(2, Math.round(5 * rMeta.mul * vary()));
+    else if (key === 'atk') stats.atk += Math.max(1, Math.round(3 * baseScale * vary()));
+    else if (key === 'hp') stats.hp += Math.max(10, Math.round(28 * baseScale * vary()));
+  }
+
+  const orig = target.stats || {};
+  const keys = ['atk', 'hp', 'crit', 'spd', 'critDmg', 'armorPen'];
+  const same = keys.every(k => Number(orig[k] || 0) === Number(stats[k] || 0));
+  if (same) {
+    stats.atk = (stats.atk || 0) + Math.max(1, Math.round(rMeta.mul * 2));
+  }
+  return stats;
+}
+
+function rollReforgePreview(item) {
+  const uid = (typeof item === 'string') ? item : (item && item.uid);
+  const found = uid ? findGearByUid(uid) : null;
+  if (!found || !found.item) return { ok: false, reason: '找不到裝備' };
+  const target = found.item;
+  const cost = getReforgeCost(target);
+  if ((saveData.enhanceStones || 0) < cost.stones) return { ok: false, reason: `強化石不足（需 ${cost.stones}）` };
+  if ((saveData.honor || 0) < cost.honor) return { ok: false, reason: `軍功不足（需 ${cost.honor}）` };
+
+  saveData.enhanceStones -= cost.stones;
+  saveData.honor -= cost.honor;
+  persistSave();
+
+  const newStats = _rollReforgeStats(target);
+  const preview = {
+    uid: target.uid,
+    name: target.name,
+    slot: target.slot,
+    rarity: target.rarity,
+    setId: target.setId || null,
+    ilvl: target.ilvl || 1,
+    enhance: target.enhance || 0,
+    locked: Boolean(target.locked),
+    stats: newStats
+  };
+  _pendingReforges[target.uid] = { itemId: target.uid, preview, cost };
+  return { ok: true, itemId: target.uid, original: target, preview, cost };
+}
+
+function applyReforge(itemId, accept) {
+  const entry = itemId ? _pendingReforges[itemId] : null;
+  if (!entry) return { ok: false, applied: false, reason: '沒有待確認的重鑄預覽' };
+  delete _pendingReforges[itemId];
+  const found = findGearByUid(itemId);
+  if (!found || !found.item) return { ok: false, applied: false, reason: '找不到裝備' };
+  if (!accept) {
+    return { ok: true, applied: false, item: found.item };
+  }
+  const st = entry.preview.stats || {};
+  found.item.stats = {
+    atk: safeNum(st.atk, 0, 0),
+    hp: safeNum(st.hp, 0, 0),
+    crit: safeNum(st.crit, 0, 0),
+    spd: safeNum(st.spd, 0, 0),
+    critDmg: safeNum(st.critDmg, 0, 0),
+    armorPen: safeNum(st.armorPen, 0, 0)
+  };
+  persistSave();
+  return { ok: true, applied: true, item: found.item };
+}
+
+function getFilteredSortedBag(bag, filter, sort) {
+  const list = Array.isArray(bag) ? bag.filter(Boolean) : [];
+  const f = filter || 'all';
+  const s = sort || 'power';
+  const filtered = list.filter(it => {
+    if (f === 'legendary') return it.rarity === 'legendary';
+    if (f === 'epic') return it.rarity === 'epic';
+    if (f === 'low') return it.rarity === 'rare' || it.rarity === 'uncommon' || it.rarity === 'common';
+    return true;
+  });
+  const slotIdx = (slotId) => {
+    const idx = GEAR_SLOTS.findIndex(sl => sl.id === slotId);
+    return idx >= 0 ? idx : 99;
+  };
+  return filtered.slice().sort((a, b) => {
+    if (s === 'rarity') {
+      const dr = RARITY_ORDER.indexOf(b.rarity) - RARITY_ORDER.indexOf(a.rarity);
+      if (dr !== 0) return dr;
+      return getGearPowerScore(b) - getGearPowerScore(a);
+    }
+    if (s === 'slot') {
+      const ds = slotIdx(a.slot) - slotIdx(b.slot);
+      if (ds !== 0) return ds;
+      return getGearPowerScore(b) - getGearPowerScore(a);
+    }
+    return getGearPowerScore(b) - getGearPowerScore(a);
+  });
 }
 
 function compareGearStats(candidate, reference) {
@@ -952,6 +1115,344 @@ function normalizeGearItem(it) {
     }
   };
 }
+// ================= v2.4 16 大魔王團本攻略圖鑑 =================
+const BOSS_COUNTER_TIPS = {
+  wow_side_boss_ragnaros:   '核心出現時優先集火 3 隻烈焰之子，破甲後爆發壓血。',
+  wow_exp_boss_onyxia:      '見綠圈立刻閃進安全區，龍息結束馬上貼身打背。',
+  wow_exp_boss_nefarian:    '暗影烈焰預警 1.4 秒，保持在場中央方便進安全區。',
+  wow_exp_boss_cthun:       '雷射順時針旋轉，看準角度按 L/Space 無敵幀穿過。',
+  wow_side_boss_kelthuzad:  '冰環預警往外撤；被凍住時連點攻擊或由隊友敲碎。',
+  wow_exp_boss_vashj:       '孢子核心移動快，用 Y 軸提前卡位攔截擊殺。',
+  wow_exp_boss_kaelthas:    '火蛋出現立即轉火 8 秒內打爆，否則魔王回血重生。',
+  wow_exp_boss_archimonde:  '邊打邊拉離末日之火，避免站水疊大封鎖走位。',
+  wow_side_boss_illidan:    '避開雙火圈與中央連線，等火勢消散再集火破甲。',
+  wow_exp_boss_kiljaeden:   '全場暗爆前務必站進綠色藍龍護罩免疫致命傷。',
+  wow_exp_boss_yoggsaron:   '順時針掃射期間逆向繞背或抓準閃避幀穿過。',
+  wow_side_boss_sindragosa: '保持移動避開冰墓，雙人時優先幫隊友打碎冰塊。',
+  wow_side_boss_arthas:     '黑水點名往邊緣拉放，切勿把污染放在戰場中央。',
+  wow_exp_boss_deathwing:   '龍息掃場傷害極高，預警亮起立刻停止連招跑安全區。',
+  wow_side_boss_garrosh:    '鋼鐵之星沿固定橫線滾動，只需上下錯開 Y 軸即可。',
+  wow_exp_boss_guldan:      '邪能雷射轉速快，建議留著閃避 CD 穿射線並趁隙反擊。'
+};
+
+const BOSS_CODEX = STAGES.filter(s => s.boss).map(st => {
+  const m = BOSS_MECHANICS[st.boss] || { type: 'unknown', name: '未知機制', color: '#f5cc6c', hint: '留意紅圈預警並保持走位' };
+  return {
+    bossKey: st.boss,
+    stageId: st.id,
+    stageName: st.name,
+    bossName: st.bossName,
+    mechType: m.type,
+    mechName: m.name,
+    color: m.color || '#f5cc6c',
+    hint: m.hint || '',
+    counterTip: BOSS_COUNTER_TIPS[st.boss] || m.hint || ''
+  };
+});
+
+// ================= v2.4 8 大榮耀稱號 =================
+const HONOR_TITLES = [
+  { id: 'title_novice',    name: '初出茅廬',       desc: '踏上艾澤拉斯征途的冒險者',               color: '#94a3b8', rgb: [148, 163, 184], check: () => true },
+  { id: 'title_combo100',  name: '百連無雙',       desc: '歷史最高連擊達 100 HIT',                 color: '#facc15', rgb: [250, 204, 21],  check: (sd) => (sd.bestCombo || 0) >= 100 },
+  { id: 'title_wallslam',  name: '撞牆大師',       desc: '累計觸發撞牆暈眩（WALL SLAM!）10 次',   color: '#fb923c', rgb: [251, 146, 60],  check: (sd) => (sd.totalWallSlams || 0) >= 10 },
+  { id: 'title_medic',     name: '戰地醫護官',     desc: '累計成功戰復倒地隊友 3 次',               color: '#4ade80', rgb: [74, 222, 128],  check: (sd) => (sd.totalRevives || 0) >= 3 },
+  { id: 'title_lichking',  name: '冰封王座征服者', desc: '擊敗第 16 關巫妖王阿薩斯',               color: '#38bdf8', rgb: [56, 189, 248],  check: (sd) => !!(sd.bossStats && sd.bossStats.wow_side_boss_arthas && sd.bossStats.wow_side_boss_arthas.kills >= 1) },
+  { id: 'title_bossrush',  name: 'Boss Rush 霸主', desc: '通關一次 Boss Rush 模式',                color: '#f43f5e', rgb: [244, 63, 94],   check: (sd) => !!sd.bossRushCleared },
+  { id: 'title_collector', name: '裝備收藏家',     desc: '持有史詩／傳說裝備累計 6 件（含已穿戴）', color: '#c084fc', rgb: [192, 132, 252], check: (sd) => countHighRarityGear(sd) >= 6 },
+  { id: 'title_mythic',    name: '史詩傳奇',       desc: '於史詩傳奇難度通關任一關卡',             color: '#fde047', rgb: [253, 224, 71],  check: (sd) => !!sd.mythicCleared }
+];
+
+function countHighRarityGear(sd) {
+  const src = sd || saveData;
+  let cnt = 0;
+  if (Array.isArray(src.bag)) {
+    src.bag.forEach(it => { if (it && (it.rarity === 'epic' || it.rarity === 'legendary')) cnt++; });
+  }
+  if (src.equipped && typeof src.equipped === 'object') {
+    GEAR_SLOTS.forEach(s => {
+      const it = src.equipped[s.id];
+      if (it && (it.rarity === 'epic' || it.rarity === 'legendary')) cnt++;
+    });
+  }
+  return cnt;
+}
+
+function checkAndUnlockTitles() {
+  if (!Array.isArray(saveData.unlockedTitles)) saveData.unlockedTitles = ['title_novice'];
+  const newlyUnlocked = [];
+  HONOR_TITLES.forEach(t => {
+    if (!saveData.unlockedTitles.includes(t.id) && t.check(saveData)) {
+      saveData.unlockedTitles.push(t.id);
+      newlyUnlocked.push(t);
+    }
+  });
+  if (newlyUnlocked.length > 0) {
+    persistSave();
+    newlyUnlocked.forEach(t => {
+      if (typeof showToast === 'function') showToast(`👑 解鎖榮耀稱號：【${t.name}】！`);
+    });
+  }
+  return newlyUnlocked;
+}
+
+function recordBossKill(bossKey, clearSec) {
+  if (!bossKey || !BOSS_MECHANICS[bossKey]) return null;
+  if (!saveData.bossStats || typeof saveData.bossStats !== 'object') saveData.bossStats = {};
+  const prev = saveData.bossStats[bossKey] || { kills: 0, bestSec: 0 };
+  const secVal = Number(safeNum(clearSec, 0, 0).toFixed(1));
+  const kills = Math.floor(safeNum(prev.kills, 0, 0)) + 1;
+  let bestSec = Number(safeNum(prev.bestSec, 0, 0).toFixed(1));
+  if (secVal > 0 && (bestSec <= 0 || secVal < bestSec)) bestSec = secVal;
+  saveData.bossStats[bossKey] = { kills, bestSec };
+  checkAndUnlockTitles();
+  persistSave();
+  return saveData.bossStats[bossKey];
+}
+
+function equipTitle(titleId) {
+  if (!titleId) {
+    saveData.equippedTitle = '';
+    persistSave();
+    return { ok: true, equippedTitle: '' };
+  }
+  const def = HONOR_TITLES.find(t => t.id === titleId);
+  if (!def) return { ok: false, reason: '找不到此稱號' };
+  if (!Array.isArray(saveData.unlockedTitles) || !saveData.unlockedTitles.includes(titleId)) {
+    return { ok: false, reason: '尚未解鎖此稱號' };
+  }
+  saveData.equippedTitle = titleId;
+  persistSave();
+  return { ok: true, equippedTitle: titleId, title: def };
+}
+
+function getEquippedTitleDef() {
+  if (!saveData.equippedTitle) return null;
+  if (!Array.isArray(saveData.unlockedTitles) || !saveData.unlockedTitles.includes(saveData.equippedTitle)) return null;
+  return HONOR_TITLES.find(t => t.id === saveData.equippedTitle) || null;
+}
+
+// ================= v2.4 存檔正規化與跨機轉移碼（UTF-8 Base64 + 校驗） =================
+const TRANSFER_CODE_PREFIX = 'WOW24:';
+
+function _getDefaultSaveSnapshot() {
+  return {
+    saveVersion: SAVE_VERSION,
+    honor: 300,
+    bestCombo: 0,
+    cleared: [],
+    stars: {},
+    talents: { t_atk: 0, t_hp: 0, t_crit: 0, t_rage: 0, t_luck: 0 },
+    selectedHero: 'hero_paladin',
+    partnerHero: 'hero_thrall',
+    selectedTrinket: 'tr_fang',
+    selectedStage: 1,
+    difficulty: 'normal',
+    affixEnabled: true,
+    mastery: {},
+    enhanceStones: 30,
+    bag: [],
+    equipped: { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null },
+    heroRpg: {},
+    bossStats: {},
+    unlockedTitles: ['title_novice'],
+    equippedTitle: '',
+    totalWallSlams: 0,
+    totalRevives: 0,
+    bossRushCleared: false,
+    mythicCleared: false
+  };
+}
+
+function normalizeSaveObject(p, fallback) {
+  const fb = fallback || _getDefaultSaveSnapshot();
+  const src = (p && typeof p === 'object') ? p : {};
+  const next = _getDefaultSaveSnapshot();
+  next.honor = safeNum(src.honor, 0, 0);
+  next.bestCombo = safeNum(src.bestCombo, 0, 0);
+  next.cleared = Array.isArray(src.cleared) ? src.cleared.filter(n => Number.isFinite(Number(n))).map(Number) : [];
+  next.stars = {};
+  if (src.stars && typeof src.stars === 'object') {
+    Object.keys(src.stars).forEach(k => { next.stars[k] = Math.floor(safeNum(src.stars[k], 0, 0, 3)); });
+  }
+  next.talents = { t_atk: 0, t_hp: 0, t_crit: 0, t_rage: 0, t_luck: 0 };
+  if (src.talents && typeof src.talents === 'object') {
+    Object.keys(next.talents).forEach(k => { next.talents[k] = Math.floor(safeNum(src.talents[k], 0, 0, 99)); });
+  }
+  if (HEROES.some(h => h.id === src.selectedHero)) next.selectedHero = src.selectedHero;
+  else if (HEROES.some(h => h.id === fb.selectedHero)) next.selectedHero = fb.selectedHero;
+  if (HEROES.some(h => h.id === src.partnerHero)) next.partnerHero = src.partnerHero;
+  else if (HEROES.some(h => h.id === fb.partnerHero)) next.partnerHero = fb.partnerHero;
+  if (next.partnerHero === next.selectedHero) {
+    const alt = HEROES.find(h => h.id !== next.selectedHero);
+    if (alt) next.partnerHero = alt.id;
+  }
+  if (TRINKETS.some(t => t.id === src.selectedTrinket)) next.selectedTrinket = src.selectedTrinket;
+  else if (TRINKETS.some(t => t.id === fb.selectedTrinket)) next.selectedTrinket = fb.selectedTrinket;
+  if (src.selectedStage >= 1 && src.selectedStage <= 20) next.selectedStage = Math.floor(safeNum(src.selectedStage, 1, 1, 20));
+  else next.selectedStage = Math.floor(safeNum(fb.selectedStage, 1, 1, 20));
+  if (DIFFICULTIES[src.difficulty]) next.difficulty = src.difficulty;
+  else if (DIFFICULTIES[fb.difficulty]) next.difficulty = fb.difficulty;
+  next.affixEnabled = typeof src.affixEnabled === 'boolean' ? src.affixEnabled : Boolean(fb.affixEnabled);
+  next.mastery = {};
+  if (src.mastery && typeof src.mastery === 'object') {
+    Object.keys(src.mastery).forEach(k => { next.mastery[k] = safeNum(src.mastery[k], 0, 0); });
+  }
+  next.enhanceStones = src.enhanceStones !== undefined
+    ? Math.floor(safeNum(src.enhanceStones, fb.enhanceStones, 0))
+    : Math.floor(safeNum(fb.enhanceStones, 30, 0));
+  next.bag = Array.isArray(src.bag)
+    ? src.bag.map(normalizeGearItem).filter(Boolean).slice(0, BAG_MAX_SIZE)
+    : [];
+  const nextEq = { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null };
+  if (src.equipped && typeof src.equipped === 'object') {
+    GEAR_SLOTS.forEach(s => {
+      const nit = normalizeGearItem(src.equipped[s.id]);
+      if (nit && nit.slot === s.id) nextEq[s.id] = nit;
+    });
+  }
+  next.equipped = nextEq;
+  next.heroRpg = {};
+  if (src.heroRpg && typeof src.heroRpg === 'object') {
+    Object.keys(src.heroRpg).forEach(k => {
+      const r = src.heroRpg[k] || {};
+      next.heroRpg[k] = { lv: Math.floor(safeNum(r.lv, 1, 1, HERO_RPG_MAX_LV)), exp: Math.floor(safeNum(r.exp, 0, 0)) };
+    });
+  }
+  next.bossStats = {};
+  if (src.bossStats && typeof src.bossStats === 'object') {
+    Object.keys(src.bossStats).forEach(k => {
+      if (!BOSS_MECHANICS[k]) return;
+      const rec = src.bossStats[k] || {};
+      next.bossStats[k] = {
+        kills: Math.floor(safeNum(rec.kills, 0, 0)),
+        bestSec: Number(safeNum(rec.bestSec, 0, 0).toFixed(1))
+      };
+    });
+  }
+  const validIds = new Set(['title_novice']);
+  if (Array.isArray(src.unlockedTitles)) {
+    src.unlockedTitles.forEach(id => {
+      if (HONOR_TITLES.some(t => t.id === id)) validIds.add(id);
+    });
+  }
+  next.unlockedTitles = Array.from(validIds);
+  next.equippedTitle = (typeof src.equippedTitle === 'string' && validIds.has(src.equippedTitle)) ? src.equippedTitle : '';
+  next.totalWallSlams = Math.floor(safeNum(src.totalWallSlams, 0, 0));
+  next.totalRevives = Math.floor(safeNum(src.totalRevives, 0, 0));
+  next.bossRushCleared = Boolean(src.bossRushCleared);
+  next.mythicCleared = Boolean(src.mythicCleared);
+  next.saveVersion = SAVE_VERSION;
+  return next;
+}
+
+function _utf8ToBase64(str) {
+  const bytes = encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, (_, p1) => String.fromCharCode(parseInt(p1, 16)));
+  return btoa(bytes);
+}
+
+function _base64ToUtf8(b64) {
+  const bin = atob(b64);
+  const esc = Array.prototype.map.call(bin, ch => '%' + ('00' + ch.charCodeAt(0).toString(16)).slice(-2)).join('');
+  return decodeURIComponent(esc);
+}
+
+function _transferChecksum(str) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul ? Math.imul(hash, 0x01000193) : ((hash * 0x01000193) | 0);
+  }
+  return ((hash >>> 0) & 0xffff).toString(16).padStart(4, '0');
+}
+
+function exportSaveTransferCode() {
+  saveData.saveVersion = SAVE_VERSION;
+  const json = JSON.stringify(saveData);
+  const chk = _transferChecksum(json);
+  const b64 = _utf8ToBase64(json);
+  return `${TRANSFER_CODE_PREFIX}${chk}:${b64}`;
+}
+
+function importSaveTransferCode(code) {
+  if (typeof code !== 'string') return { ok: false, error: '存檔碼格式錯誤（非文字）' };
+  const trimmed = code.trim();
+  if (trimmed.length < 20 || trimmed.length > 200000) return { ok: false, error: '存檔碼長度不合法' };
+  if (!trimmed.startsWith(TRANSFER_CODE_PREFIX)) return { ok: false, error: '存檔碼前綴錯誤（需以 WOW24: 開頭）' };
+  const rest = trimmed.slice(TRANSFER_CODE_PREFIX.length);
+  const sepIdx = rest.indexOf(':');
+  if (sepIdx !== 4) return { ok: false, error: '存檔碼缺少校驗欄位' };
+  const chk = rest.slice(0, 4).toLowerCase();
+  const b64 = rest.slice(5);
+  if (!/^[0-9a-f]{4}$/.test(chk) || !b64 || !/^[A-Za-z0-9+/=]+$/.test(b64)) {
+    return { ok: false, error: '存檔碼內容含有非法字元' };
+  }
+  let jsonStr;
+  try {
+    jsonStr = _base64ToUtf8(b64);
+  } catch (e) {
+    return { ok: false, error: '存檔碼解碼失敗（內容已損毀）' };
+  }
+  if (_transferChecksum(jsonStr) !== chk) {
+    return { ok: false, error: '存檔碼校驗失敗（可能複製不完整或遭竄改）' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonStr);
+  } catch (e) {
+    return { ok: false, error: '存檔 JSON 解析失敗' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: '存檔資料結構不合法' };
+  }
+  const knownKeys = ['saveVersion', 'honor', 'talents', 'bag', 'equipped', 'cleared', 'selectedHero', 'bossStats'];
+  if (!knownKeys.some(k => Object.prototype.hasOwnProperty.call(parsed, k))) {
+    return { ok: false, error: '存檔缺少核心欄位' };
+  }
+  const normalized = normalizeSaveObject(parsed, _getDefaultSaveSnapshot());
+  Object.keys(normalized).forEach(k => { saveData[k] = normalized[k]; });
+  checkAndUnlockTitles();
+  persistSave();
+  return { ok: true, saveData };
+}
+
+// ================= v2.4 本地手感與手機觸控設定 =================
+const SETTINGS_KEY = 'tjk_wow_arcade_settings_v1';
+let userSettings = {
+  impactFeedback: true,
+  touchScale: 100,
+  touchOpacity: 85
+};
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && typeof p === 'object') {
+        userSettings.impactFeedback = typeof p.impactFeedback === 'boolean' ? p.impactFeedback : true;
+        userSettings.touchScale = Math.round(safeNum(p.touchScale, 100, 85, 125));
+        userSettings.touchOpacity = Math.round(safeNum(p.touchOpacity, 85, 40, 100));
+      }
+    }
+  } catch (e) {}
+  return userSettings;
+}
+
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(userSettings)); } catch (e) {}
+}
+
+function updateUserSettings(patch) {
+  if (patch && typeof patch === 'object') {
+    if (typeof patch.impactFeedback === 'boolean') userSettings.impactFeedback = patch.impactFeedback;
+    if (patch.touchScale !== undefined) userSettings.touchScale = Math.round(safeNum(patch.touchScale, userSettings.touchScale, 85, 125));
+    if (patch.touchOpacity !== undefined) userSettings.touchOpacity = Math.round(safeNum(patch.touchOpacity, userSettings.touchOpacity, 40, 100));
+  }
+  saveSettings();
+  if (typeof applyTouchSettingsToDom === 'function') applyTouchSettingsToDom();
+  return userSettings;
+}
+
 function loadSave() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -959,52 +1460,8 @@ function loadSave() {
       const p = JSON.parse(raw);
       if (p && typeof p === 'object') {
         const oldVer = safeNum(p.saveVersion, 1, 1);
-        saveData.honor = safeNum(p.honor, 0, 0);
-        saveData.bestCombo = safeNum(p.bestCombo, 0, 0);
-        saveData.cleared = Array.isArray(p.cleared) ? p.cleared.filter(n => Number.isFinite(Number(n))).map(Number) : [];
-        saveData.stars = {};
-        if (p.stars && typeof p.stars === 'object') {
-          Object.keys(p.stars).forEach(k => { saveData.stars[k] = Math.floor(safeNum(p.stars[k], 0, 0, 3)); });
-        }
-        saveData.talents = { t_atk: 0, t_hp: 0, t_crit: 0, t_rage: 0, t_luck: 0 };
-        if (p.talents && typeof p.talents === 'object') {
-          Object.keys(saveData.talents).forEach(k => { saveData.talents[k] = Math.floor(safeNum(p.talents[k], 0, 0, 99)); });
-        }
-        if (HEROES.some(h => h.id === p.selectedHero)) saveData.selectedHero = p.selectedHero;
-        if (HEROES.some(h => h.id === p.partnerHero)) saveData.partnerHero = p.partnerHero;
-        if (saveData.partnerHero === saveData.selectedHero) {
-          const alt = HEROES.find(h => h.id !== saveData.selectedHero);
-          if (alt) saveData.partnerHero = alt.id;
-        }
-        if (TRINKETS.some(t => t.id === p.selectedTrinket)) saveData.selectedTrinket = p.selectedTrinket;
-        if (p.selectedStage >= 1 && p.selectedStage <= 20) saveData.selectedStage = p.selectedStage;
-        if (DIFFICULTIES[p.difficulty]) saveData.difficulty = p.difficulty;
-        if (typeof p.affixEnabled === 'boolean') saveData.affixEnabled = p.affixEnabled;
-        if (p.mastery && typeof p.mastery === 'object') {
-          saveData.mastery = {};
-          Object.keys(p.mastery).forEach(k => { saveData.mastery[k] = safeNum(p.mastery[k], 0, 0); });
-        }
-        // v2.1 RPG 欄位向下相容載入
-        if (p.enhanceStones !== undefined) saveData.enhanceStones = Math.floor(safeNum(p.enhanceStones, saveData.enhanceStones, 0));
-        if (Array.isArray(p.bag)) saveData.bag = p.bag.map(normalizeGearItem).filter(Boolean).slice(0, BAG_MAX_SIZE);
-        if (p.equipped && typeof p.equipped === 'object') {
-          const nextEq = { weapon: null, helm: null, armor: null, gloves: null, boots: null, trinket: null };
-          GEAR_SLOTS.forEach(s => {
-            const it = p.equipped[s.id];
-            const nit = normalizeGearItem(it);
-            if (nit && nit.slot === s.id) nextEq[s.id] = nit;
-          });
-          saveData.equipped = nextEq;
-        }
-        if (p.heroRpg && typeof p.heroRpg === 'object') {
-          saveData.heroRpg = {};
-          Object.keys(p.heroRpg).forEach(k => {
-            const r = p.heroRpg[k] || {};
-            saveData.heroRpg[k] = { lv: Math.floor(safeNum(r.lv, 1, 1, HERO_RPG_MAX_LV)), exp: Math.floor(safeNum(r.exp, 0, 0)) };
-          });
-        }
-        // 舊版（v1）存檔升版：寫回最新 saveVersion
-        saveData.saveVersion = SAVE_VERSION;
+        const normalized = normalizeSaveObject(p, saveData);
+        Object.keys(normalized).forEach(k => { saveData[k] = normalized[k]; });
         if (oldVer < SAVE_VERSION) { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saveData)); } catch (e) {} }
       }
     }

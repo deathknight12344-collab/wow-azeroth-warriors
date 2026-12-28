@@ -598,6 +598,8 @@ function updateHudDom(force) {
 
 // ================= v2.1 RPG 6 格紙娃娃、鐵匠鋪強化與背包介面 =================
 let selectedGearUid = null;
+let gearBagFilter = 'all';
+let gearBagSort = 'power';
 
 function renderGearTab() {
   const curH = HEROES.find(h => h.id === saveData.selectedHero) || HEROES[0];
@@ -630,6 +632,7 @@ function renderGearTab() {
     if (s.atk) parts.push(`ATK+${s.atk}`);
     if (s.hp) parts.push(`HP+${s.hp}`);
     if (s.crit) parts.push(`暴擊+${Math.round(s.crit * 100)}%`);
+    if (s.armorPen) parts.push(`破甲+${s.armorPen}`);
     if (s.spd) parts.push(`速+${s.spd}`);
     if (s.critDmg) parts.push(`暴傷+${Math.round(s.critDmg * 100)}%`);
     return parts.join(' ');
@@ -807,6 +810,23 @@ function renderGearTab() {
       });
       actDiv.appendChild(btnEnh);
 
+      const refCost = getReforgeCost(item);
+      const btnReforge = document.createElement('button');
+      btnReforge.className = 'btn btn-sm';
+      btnReforge.disabled = (saveData.enhanceStones || 0) < refCost.stones || (saveData.honor || 0) < refCost.honor;
+      btnReforge.textContent = `🔥 洗詞條 (${refCost.stones}石 / ${refCost.honor}軍功)`;
+      btnReforge.addEventListener('click', () => {
+        const res = rollReforgePreview(item.uid);
+        if (res.ok) {
+          audio.playSfx('sfx_reload_mag');
+          showToast(`🎲 已產生【${item.name}】新詞條預覽，請選擇套用或保留！`);
+          renderLobby();
+        } else {
+          showToast(res.reason);
+        }
+      });
+      actDiv.appendChild(btnReforge);
+
       if (!found.isEquipped) {
         const btnSal = document.createElement('button');
         btnSal.className = 'btn btn-sm btn-danger';
@@ -829,15 +849,73 @@ function renderGearTab() {
 
       inspEl.appendChild(infoDiv);
       inspEl.appendChild(actDiv);
+
+      const pendingRef = getPendingReforge(item.uid);
+      if (pendingRef && pendingRef.preview) {
+        const refBox = document.createElement('div');
+        refBox.className = 'reforge-preview-box';
+        refBox.innerHTML = `
+          <div style="font-size:12px;font-weight:900;color:#d8b4fe;">🎲 鐵匠鋪重鑄預覽（保留 +${item.enhance || 0} 強化、部位、套裝與${item.locked ? '鎖定' : '未鎖定'}狀態）</div>
+          <div class="reforge-compare-grid">
+            <div class="reforge-col"><b style="color:var(--muted);">原詞條：</b><br>${formatStatShort(item)}<br><span style="color:var(--muted);">戰力 ${getGearPowerScore(item)}</span></div>
+            <div class="reforge-col"><b style="color:#d8b4fe;">新詞條預覽：</b><br>${formatStatShort(pendingRef.preview)}<br><span style="color:#ffe066;">戰力 ${getGearPowerScore(pendingRef.preview)}</span></div>
+          </div>
+          <div class="stat-diff-row"><span style="color:var(--muted);">變化：</span>${formatGearDiffHtml(pendingRef.preview, item)}</div>
+        `;
+        const refBtns = document.createElement('div');
+        refBtns.style.display = 'flex';
+        refBtns.style.gap = '8px';
+        refBtns.style.flexWrap = 'wrap';
+
+        const btnAcceptRef = document.createElement('button');
+        btnAcceptRef.className = 'btn btn-sm btn-primary';
+        btnAcceptRef.textContent = '✅ 套用新詞條';
+        btnAcceptRef.addEventListener('click', () => {
+          const r = applyReforge(item.uid, true);
+          if (r.ok && r.applied) {
+            audio.playSfx('sfx_loot_levelup');
+            showToast(`✨ 已套用新詞條至【${item.name}】！`);
+          }
+          renderLobby();
+        });
+
+        const btnKeepRef = document.createElement('button');
+        btnKeepRef.className = 'btn btn-sm';
+        btnKeepRef.textContent = '↩️ 保留原詞條';
+        btnKeepRef.addEventListener('click', () => {
+          applyReforge(item.uid, false);
+          showToast(`已保留【${item.name}】原詞條`);
+          renderLobby();
+        });
+
+        refBtns.appendChild(btnAcceptRef);
+        refBtns.appendChild(btnKeepRef);
+        refBox.appendChild(refBtns);
+        inspEl.appendChild(refBox);
+      }
     }
   }
+
+  document.querySelectorAll('.gear-filter-btn').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-filter') === gearBagFilter);
+  });
+  document.querySelectorAll('.gear-sort-btn').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-sort') === gearBagSort);
+  });
 
   const bagWrap = document.getElementById('gearBagGrid');
   if (bagWrap) {
     bagWrap.innerHTML = '';
-    const sorted = (saveData.bag || []).slice().sort((a, b) => getGearPowerScore(b) - getGearPowerScore(a));
+    const sorted = getFilteredSortedBag(saveData.bag, gearBagFilter, gearBagSort);
+    if (bagCntEl) {
+      const totalBag = (saveData.bag || []).length;
+      const maxBag = typeof BAG_MAX_SIZE !== 'undefined' ? BAG_MAX_SIZE : 60;
+      bagCntEl.textContent = gearBagFilter === 'all' ? `${totalBag}/${maxBag}` : `顯示 ${sorted.length} / ${totalBag}/${maxBag}`;
+    }
     if (sorted.length === 0) {
-      bagWrap.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:8px;">背包目前空空的，出征擊殺敵人、菁英、魔王與開啟寶箱即可掉落發光裝備光柱！</div>';
+      bagWrap.innerHTML = gearBagFilter === 'all'
+        ? '<div style="font-size:12px;color:var(--muted);padding:8px;">背包目前空空的，出征擊殺敵人、菁英、魔王與開啟寶箱即可掉落發光裝備光柱！</div>'
+        : '<div style="font-size:12px;color:var(--muted);padding:8px;">目前篩選條件下沒有裝備。</div>';
     } else {
       sorted.forEach(item => {
         const rMeta = GEAR_RARITIES[item.rarity] || GEAR_RARITIES.common;
@@ -1014,6 +1092,108 @@ function renderLobby() {
   document.getElementById('selectedSummary').textContent =
     G.mode === 'bossrush' ? `${curH.name}｜Boss Rush` : (G.mode === 'endless' ? `${curH.name}｜無盡潮水` : `${curH.name}｜第 ${curSt.id} 關・${curSt.name}`);
   renderGearTab();
+  renderCodexTab();
+}
+
+// ================= v2.4 手感／觸控設定、榮耀稱號與 16 魔王攻略圖鑑 =================
+function applyTouchSettingsToDom() {
+  const sScale = (typeof userSettings !== 'undefined' && userSettings.touchScale) ? userSettings.touchScale : 100;
+  const sOpacity = (typeof userSettings !== 'undefined' && userSettings.touchOpacity) ? userSettings.touchOpacity : 85;
+  const scaleCss = (sScale / 100).toFixed(2);
+  const opacityCss = (sOpacity / 100).toFixed(2);
+  if (document.documentElement && document.documentElement.style && document.documentElement.style.setProperty) {
+    document.documentElement.style.setProperty('--touch-scale', scaleCss);
+    document.documentElement.style.setProperty('--touch-opacity', opacityCss);
+  }
+  const tc = document.getElementById('touchControls');
+  if (tc && tc.style && tc.style.setProperty) {
+    tc.style.setProperty('--touch-scale', scaleCss);
+    tc.style.setProperty('--touch-opacity', opacityCss);
+  }
+  const btnImpact = document.getElementById('btnToggleImpact');
+  if (btnImpact) {
+    const on = (typeof userSettings === 'undefined') ? true : !!userSettings.impactFeedback;
+    btnImpact.classList.toggle('on', on);
+    btnImpact.textContent = on ? '💥 打擊頓幀與震動：開' : '💥 打擊頓幀與震動：關';
+  }
+  const slScale = document.getElementById('sliderTouchScale');
+  if (slScale) slScale.value = String(sScale);
+  const lblScale = document.getElementById('lblTouchScale');
+  if (lblScale) lblScale.textContent = `${sScale}%`;
+  const slOp = document.getElementById('sliderTouchOpacity');
+  if (slOp) slOp.value = String(sOpacity);
+  const lblOp = document.getElementById('lblTouchOpacity');
+  if (lblOp) lblOp.textContent = `${sOpacity}%`;
+}
+
+function renderCodexTab() {
+  applyTouchSettingsToDom();
+  const eqDef = getEquippedTitleDef();
+  const sumEl = document.getElementById('equippedTitleSummary');
+  if (sumEl) {
+    sumEl.textContent = eqDef ? `目前佩戴：👑 ${eqDef.name}` : '目前佩戴：未佩戴';
+    if (eqDef) sumEl.style.color = eqDef.color;
+    else sumEl.style.color = 'var(--muted)';
+  }
+  const titleWrap = document.getElementById('titleGrid');
+  if (titleWrap) {
+    titleWrap.innerHTML = '';
+    const unlocked = Array.isArray(saveData.unlockedTitles) ? saveData.unlockedTitles : ['title_novice'];
+    HONOR_TITLES.forEach(t => {
+      const isUnlocked = unlocked.includes(t.id);
+      const isEquipped = (saveData.equippedTitle === t.id && isUnlocked);
+      const card = document.createElement('div');
+      card.className = 'title-card' + (isEquipped ? ' equipped' : (isUnlocked ? ' unlocked' : ' locked'));
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span style="font-weight:900;font-size:12px;color:${isUnlocked ? t.color : 'var(--muted)'};">${isEquipped ? '👑 ' : ''}${t.name}</span>
+          <span style="font-size:10px;color:${isEquipped ? '#ffe066' : (isUnlocked ? '#8ce99a' : 'var(--muted)')};">${isEquipped ? '佩戴中' : (isUnlocked ? '點擊佩戴' : '未解鎖')}</span>
+        </div>
+        <div style="font-size:10px;color:var(--muted);line-height:1.35;">${t.desc}</div>
+      `;
+      if (isUnlocked) {
+        card.addEventListener('click', () => {
+          if (isEquipped) {
+            equipTitle('');
+            showToast('已卸下榮耀稱號');
+          } else {
+            equipTitle(t.id);
+            audio.playSfx('sfx_loot_levelup');
+            showToast(`👑 已佩戴稱號：【${t.name}】`);
+          }
+          renderLobby();
+        });
+      }
+      titleWrap.appendChild(card);
+    });
+  }
+
+  const codexWrap = document.getElementById('bossCodexGrid');
+  const progEl = document.getElementById('bossCodexProgress');
+  if (codexWrap) {
+    codexWrap.innerHTML = '';
+    const stats = (saveData.bossStats && typeof saveData.bossStats === 'object') ? saveData.bossStats : {};
+    let defeatedCount = 0;
+    BOSS_CODEX.forEach(b => {
+      const rec = stats[b.bossKey] || { kills: 0, bestSec: 0 };
+      const defeated = (rec.kills || 0) > 0;
+      if (defeated) defeatedCount++;
+      const card = document.createElement('div');
+      card.className = 'boss-codex-card' + (defeated ? ' defeated' : '');
+      const bestText = rec.bestSec > 0 ? `${rec.bestSec.toFixed(1)}s` : '尚無紀錄';
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span style="font-weight:900;color:${b.color};">第 ${b.stageId} 關・${b.bossName}</span>
+          <span style="font-size:10px;color:${defeated ? '#69db7c' : 'var(--muted)'};">${defeated ? `討伐 ${rec.kills} 次` : '未討伐'}</span>
+        </div>
+        <div style="color:#ffe066;font-weight:800;">招牌機制：${b.mechName}</div>
+        <div style="color:var(--text);">反制口訣：${b.counterTip}</div>
+        <div style="color:var(--muted);font-size:10px;">最快紀錄：${bestText}｜關卡：${b.stageName}</div>
+      `;
+      codexWrap.appendChild(card);
+    });
+    if (progEl) progEl.textContent = `已討伐 ${defeatedCount}/${BOSS_CODEX.length}`;
+  }
 }
 
 function startGame(keepCurrentStage) {
@@ -1332,6 +1512,94 @@ function bindEvents() {
       renderLobby();
     });
   }
+
+  // v2.4 背包篩選與排序
+  document.querySelectorAll('.gear-filter-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      gearBagFilter = btn.getAttribute('data-filter') || 'all';
+      renderGearTab();
+    });
+  });
+  document.querySelectorAll('.gear-sort-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      gearBagSort = btn.getAttribute('data-sort') || 'power';
+      renderGearTab();
+    });
+  });
+
+  // v2.4 手感頓幀震動開關與手機觸控滑桿
+  const btnToggleImpact = document.getElementById('btnToggleImpact');
+  if (btnToggleImpact) {
+    btnToggleImpact.addEventListener('click', () => {
+      updateUserSettings({ impactFeedback: !userSettings.impactFeedback });
+      showToast(userSettings.impactFeedback ? '💥 已開啟打擊頓幀與鏡頭震動' : '已關閉打擊頓幀與鏡頭震動');
+    });
+  }
+  const slScale = document.getElementById('sliderTouchScale');
+  if (slScale) {
+    const onScale = () => updateUserSettings({ touchScale: Number(slScale.value) });
+    slScale.addEventListener('input', onScale);
+    slScale.addEventListener('change', onScale);
+  }
+  const slOp = document.getElementById('sliderTouchOpacity');
+  if (slOp) {
+    const onOp = () => updateUserSettings({ touchOpacity: Number(slOp.value) });
+    slOp.addEventListener('input', onOp);
+    slOp.addEventListener('change', onOp);
+  }
+  const btnResetSet = document.getElementById('btnResetSettings');
+  if (btnResetSet) {
+    btnResetSet.addEventListener('click', () => {
+      updateUserSettings({ impactFeedback: true, touchScale: 100, touchOpacity: 85 });
+      showToast('↺ 已還原手感與觸控預設值');
+    });
+  }
+
+  // v2.4 跨機存檔轉移碼
+  const btnExportSave = document.getElementById('btnExportSaveCode');
+  if (btnExportSave) {
+    btnExportSave.addEventListener('click', () => {
+      const code = exportSaveTransferCode();
+      const outEl = document.getElementById('saveTransferOut');
+      if (outEl) outEl.value = code;
+      copyTextSafe(code);
+      showToast('💾 已產生並複製 WOW24: 存檔轉移碼！');
+    });
+  }
+  const btnImportSave = document.getElementById('btnImportSaveCode');
+  if (btnImportSave) {
+    btnImportSave.addEventListener('click', () => {
+      const inEl = document.getElementById('saveTransferIn');
+      const code = inEl ? inEl.value.trim() : '';
+      if (!code) {
+        showToast('請先貼上 WOW24: 存檔轉移碼');
+        return;
+      }
+      const okGo = (typeof confirm === 'function')
+        ? confirm('💾 確定要以貼上的存檔轉移碼覆蓋目前存檔嗎？\n（建議先備份目前存檔碼，匯入失敗不會覆蓋原存檔）')
+        : true;
+      if (!okGo) return;
+      const res = importSaveTransferCode(code);
+      if (res.ok) {
+        if (inEl) inEl.value = '';
+        audio.playSfx('sfx_loot_levelup');
+        renderLobby();
+        showToast('✅ 存檔還原成功！已同步更新所有進度與裝備！');
+      } else {
+        showToast(`❌ 匯入失敗：${res.error}`);
+      }
+    });
+  }
+
+  // v2.4 卸下榮耀稱號
+  const btnUnequipTitle = document.getElementById('btnUnequipTitle');
+  if (btnUnequipTitle) {
+    btnUnequipTitle.addEventListener('click', () => {
+      equipTitle('');
+      renderLobby();
+      showToast('已卸下榮耀稱號');
+    });
+  }
 }
 
 async function shareRoomInvite(code) {
@@ -1414,6 +1682,8 @@ function updateResumeBanner() {
 // ================= v2.0 兩段式啟動流程與全域驗收介面 =================
 async function bootApp() {
   loadSave();
+  loadSettings();
+  applyTouchSettingsToDom();
   bindEvents();
 
   const loadScreen = document.getElementById('assetLoadingScreen');
@@ -1499,6 +1769,12 @@ if (typeof window !== 'undefined') {
     buildHostSnapshot, updateClientHudDom, handleCoopDisconnect, computeAiHazardAvoidance, drawResonanceAndFlashOverlay,
     // v2.3
     ICE_SERVERS, PEER_CONNECT_TIMEOUT_MS, encodeQrMatrix, renderRoomQrToCanvas,
-    shareRoomInvite, toggleGearLock, compareGearStats
+    shareRoomInvite, toggleGearLock, compareGearStats,
+    // v2.4
+    TRANSFER_CODE_PREFIX, exportSaveTransferCode, importSaveTransferCode, normalizeSaveObject,
+    getReforgeCost, rollReforgePreview, applyReforge, getPendingReforge, getFilteredSortedBag,
+    BOSS_CODEX, HONOR_TITLES, recordBossKill, checkAndUnlockTitles, equipTitle, getEquippedTitleDef,
+    renderCodexTab, SETTINGS_KEY, userSettings, loadSettings, saveSettings, updateUserSettings,
+    applyTouchSettingsToDom, triggerImpactFeedback, decayImpactFeedback
   };
 }

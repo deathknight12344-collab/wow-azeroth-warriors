@@ -45,15 +45,15 @@ function runStaticChecks() {
 
   // index.html & sw.js checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.3'), 'index.html must display BUILD v2.3 watermark');
+  assert.ok(html.includes('BUILD v2.4'), 'index.html must display BUILD v2.4 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
-  assert.ok(html.includes('sw.js?v=2.3'), 'index.html must register sw.js?v=2.3');
+  assert.ok(html.includes('sw.js?v=2.4'), 'index.html must register sw.js?v=2.4');
   assert.ok(html.includes('css/style.css'), 'index.html must link css/style.css');
   for (const js of jsFiles) {
-    assert.ok(html.includes(`src="${js}?v=2.3"`), `index.html must load ${js} with ?v=2.3 cache-busting query`);
+    assert.ok(html.includes(`src="${js}?v=2.4"`), `index.html must load ${js} with ?v=2.4 cache-busting query`);
   }
   const swSrc = readText('sw.js');
-  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.3'"), 'sw.js must use v2.3 cache name');
+  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.4'"), 'sw.js must use v2.4 cache name');
   assert.ok(swSrc.includes("cache: 'reload'"), 'sw.js install must fetch core assets with cache:reload to bypass HTTP cache');
   assert.ok(!swSrc.includes('cache.addAll'), 'sw.js must not use cache.addAll (stale HTTP-cache risk)');
   assert.ok(swSrc.includes('ignoreSearch'), 'sw.js offline fallback must ignore ?v= query');
@@ -107,7 +107,8 @@ function createMockElement(tag, id = '') {
       transform: '',
       backgroundColor: '',
       color: '',
-      setProperty() {}
+      setProperty(k, v) { this[k] = String(v); },
+      getPropertyValue(k) { return this[k] || ''; }
     },
     dataset: {},
     classList: {
@@ -220,12 +221,16 @@ function buildMockDocument(html) {
     const classMatch = rawAttrs.match(/\bclass="([^"]+)"/);
     const dataTabMatch = rawAttrs.match(/\bdata-tab="([^"]+)"/);
     const dataDiffMatch = rawAttrs.match(/\bdata-diff="([^"]+)"/);
+    const dataFilterMatch = rawAttrs.match(/\bdata-filter="([^"]+)"/);
+    const dataSortMatch = rawAttrs.match(/\bdata-sort="([^"]+)"/);
 
-    if (!idMatch && !classMatch && !dataTabMatch && !dataDiffMatch) continue;
+    if (!idMatch && !classMatch && !dataTabMatch && !dataDiffMatch && !dataFilterMatch && !dataSortMatch) continue;
     const el = createMockElement(tag, idMatch ? idMatch[1] : '');
     if (classMatch) el.setAttribute('class', classMatch[1]);
     if (dataTabMatch) el.setAttribute('data-tab', dataTabMatch[1]);
     if (dataDiffMatch) el.setAttribute('data-diff', dataDiffMatch[1]);
+    if (dataFilterMatch) el.setAttribute('data-filter', dataFilterMatch[1]);
+    if (dataSortMatch) el.setAttribute('data-sort', dataSortMatch[1]);
     if (/\bdisabled\b/.test(rawAttrs)) el.disabled = true;
 
     all.push(el);
@@ -481,7 +486,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.3');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.4');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -527,7 +532,7 @@ async function runSmoke() {
 
   // 2. Switch lobby tabs
   const tabs = mockDoc.querySelectorAll('.tab-btn');
-  assert.strictEqual(tabs.length, 5, 'Lobby must have 5 tab buttons (including v2.1 gear tab)');
+  assert.strictEqual(tabs.length, 6, 'Lobby must have 6 tab buttons (including v2.1 gear & v2.4 codex/settings tabs)');
   for (const t of tabs) {
     t.click();
     const target = t.getAttribute('data-tab');
@@ -1399,13 +1404,200 @@ async function runSmoke() {
     api.saveData.bag = bagBackup;
   }
 
+  // ================= v2.4 regression tests =================
+
+  // 33. Save Transfer Code (UTF-8 Base64 w/ Chinese gear name & title) + bad-code rejection
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    api.saveData.honor = 1234;
+    api.saveData.bestCombo = 128;
+    api.saveData.bag = [{
+      uid: 'cn_item_1', name: '審判・灰燼巨劍', slot: 'weapon', rarity: 'legendary',
+      setId: 'judgement', ilvl: 95, enhance: 5, locked: true,
+      stats: { atk: 120, hp: 50, crit: 0.12, spd: 8, critDmg: 0.25, armorPen: 15 }
+    }];
+    api.saveData.unlockedTitles = ['title_novice', 'title_combo100'];
+    api.saveData.equippedTitle = 'title_combo100';
+
+    const code = api.exportSaveTransferCode();
+    assert.ok(code.startsWith('WOW24:'), 'Transfer code must start with WOW24: prefix');
+    assert.ok(code.length > 40, 'Transfer code must be non-trivial length');
+
+    // Mutate live save, then import exported code back
+    api.saveData.honor = 0;
+    api.saveData.bag = [];
+    api.saveData.equippedTitle = '';
+    const impOk = api.importSaveTransferCode(code);
+    assert.strictEqual(impOk.ok, true, 'Valid transfer code must import successfully');
+    assert.strictEqual(api.saveData.honor, 1234);
+    assert.strictEqual(api.saveData.bag[0].name, '審判・灰燼巨劍', 'Chinese gear name must survive UTF-8 Base64 round-trip');
+    assert.strictEqual(api.saveData.bag[0].locked, true);
+    assert.strictEqual(api.saveData.equippedTitle, 'title_combo100');
+    assert.strictEqual(api.getEquippedTitleDef().name, '百連無雙');
+
+    // Bad codes must be rejected WITHOUT overwriting existing saveData
+    const badInputs = [
+      '',
+      'short',
+      'WRONG:abcd:AAAA',
+      'WOW24:zz:AAAA',
+      code.slice(0, -2) + 'XX',
+      'WOW24:0000:not-valid-base64!!!'
+    ];
+    for (const bad of badInputs) {
+      const res = api.importSaveTransferCode(bad);
+      assert.strictEqual(res.ok, false, `Bad transfer code must fail: ${bad.slice(0, 20)}`);
+      assert.ok(typeof res.error === 'string' && res.error.length > 0, 'Rejection must return error message');
+    }
+    assert.strictEqual(api.saveData.honor, 1234, 'Rejected import must NOT overwrite current honor');
+    assert.strictEqual(api.saveData.bag.length, 1, 'Rejected import must NOT overwrite current bag');
+
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
+  // 34. Blacksmith Reforge (preserve enhance/locked/slot/setId/rarity, cancel vs apply) + Bag filter/sort
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    api.saveData.enhanceStones = 100;
+    api.saveData.honor = 1000;
+    const eqWep = {
+      uid: 'rf_eq_1', name: '血吼・戰斧', slot: 'weapon', rarity: 'epic', setId: 'gorehowl',
+      ilvl: 50, enhance: 7, locked: true,
+      stats: { atk: 40, hp: 0, crit: 0.04, spd: 0, critDmg: 0.1, armorPen: 0 }
+    };
+    const bagHelm = {
+      uid: 'rf_bag_1', name: '聖光・頭盔', slot: 'helm', rarity: 'legendary', setId: 'judgement',
+      ilvl: 60, enhance: 3, locked: true,
+      stats: { atk: 12, hp: 200, crit: 0, spd: 0, critDmg: 0, armorPen: 0 }
+    };
+    const bagLow = api.generateGearItem({ stageId: 1, rarity: 'rare', slot: 'boots' });
+    api.saveData.equipped.weapon = eqWep;
+    api.saveData.bag = [bagHelm, bagLow];
+
+    // Cancel reforge must leave original item untouched
+    const origEqStats = JSON.stringify(eqWep.stats);
+    const p1 = api.rollReforgePreview(eqWep);
+    assert.strictEqual(p1.ok, true, 'rollReforgePreview must succeed on equipped item');
+    assert.strictEqual(p1.preview.enhance, 7, 'Preview must keep enhance level');
+    assert.strictEqual(p1.preview.locked, true, 'Preview must keep locked flag');
+    assert.strictEqual(JSON.stringify(eqWep.stats), origEqStats, 'Rolling preview must not mutate original item before confirm');
+    const c1 = api.applyReforge(eqWep.uid, false);
+    assert.strictEqual(c1.ok, true);
+    assert.strictEqual(c1.applied, false);
+    assert.strictEqual(JSON.stringify(eqWep.stats), origEqStats, 'Canceling reforge must keep original stats');
+
+    // Accept reforge on bag item must update stats while preserving enhance/locked/slot/setId/rarity
+    const origBagStats = JSON.stringify(bagHelm.stats);
+    const p2 = api.rollReforgePreview(bagHelm.uid);
+    assert.strictEqual(p2.ok, true, 'rollReforgePreview must succeed on bag item');
+    const a2 = api.applyReforge(bagHelm.uid, true);
+    assert.strictEqual(a2.ok, true);
+    assert.strictEqual(a2.applied, true);
+    assert.strictEqual(bagHelm.enhance, 3, 'Applied reforge must keep enhance');
+    assert.strictEqual(bagHelm.locked, true, 'Applied reforge must keep locked');
+    assert.strictEqual(bagHelm.slot, 'helm', 'Applied reforge must keep slot');
+    assert.strictEqual(bagHelm.setId, 'judgement', 'Applied reforge must keep setId');
+    assert.strictEqual(bagHelm.rarity, 'legendary', 'Applied reforge must keep rarity');
+    assert.notStrictEqual(JSON.stringify(bagHelm.stats), origBagStats, 'Applied reforge must update stats');
+
+    // Bag filter & sort
+    const legOnly = api.getFilteredSortedBag(api.saveData.bag, 'legendary', 'power');
+    assert.strictEqual(legOnly.length, 1);
+    assert.strictEqual(legOnly[0].rarity, 'legendary');
+    const lowOnly = api.getFilteredSortedBag(api.saveData.bag, 'low', 'power');
+    assert.strictEqual(lowOnly.length, 1);
+    assert.strictEqual(lowOnly[0].rarity, 'rare');
+    const bySlot = api.getFilteredSortedBag(api.saveData.bag, 'all', 'slot');
+    assert.strictEqual(bySlot[0].slot, 'helm', 'Slot sort must order helm before boots');
+    const byRarity = api.getFilteredSortedBag(api.saveData.bag, 'all', 'rarity');
+    assert.strictEqual(byRarity[0].rarity, 'legendary', 'Rarity sort must order legendary first');
+
+    api.renderGearTab();
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
+  // 35. 16 Boss Codex completeness, bossStats tracking, 8 Honor Titles unlock/equip & render
+  {
+    const snap = JSON.parse(JSON.stringify(api.saveData));
+    assert.strictEqual(api.BOSS_CODEX.length, 16, 'BOSS_CODEX must contain all 16 bosses');
+    assert.ok(api.BOSS_CODEX.every((b) => b.bossKey && b.mechName && b.counterTip), 'Every boss codex entry must have bossKey, mechName, counterTip');
+    assert.strictEqual(api.HONOR_TITLES.length, 8, 'HONOR_TITLES must define 8 titles');
+
+    api.saveData.bossStats = {};
+    api.saveData.unlockedTitles = ['title_novice'];
+    api.saveData.equippedTitle = '';
+    api.recordBossKill('wow_side_boss_arthas', 42.5);
+    assert.strictEqual(api.saveData.bossStats.wow_side_boss_arthas.kills, 1);
+    assert.strictEqual(api.saveData.bossStats.wow_side_boss_arthas.bestSec, 42.5);
+    assert.ok(api.saveData.unlockedTitles.includes('title_lichking'), 'Defeating Arthas must unlock 冰封王座征服者');
+    api.recordBossKill('wow_side_boss_arthas', 31.2);
+    assert.strictEqual(api.saveData.bossStats.wow_side_boss_arthas.kills, 2);
+    assert.strictEqual(api.saveData.bossStats.wow_side_boss_arthas.bestSec, 31.2, 'bestSec must keep faster clear time');
+    api.recordBossKill('wow_side_boss_arthas', 55.0);
+    assert.strictEqual(api.saveData.bossStats.wow_side_boss_arthas.bestSec, 31.2, 'Slower kill must not overwrite bestSec');
+
+    const eqRes = api.equipTitle('title_lichking');
+    assert.strictEqual(eqRes.ok, true);
+    assert.strictEqual(api.getEquippedTitleDef().id, 'title_lichking');
+    const badEq = api.equipTitle('title_mythic');
+    assert.strictEqual(badEq.ok, false, 'Locked title must not equip');
+
+    api.renderCodexTab();
+    api.G.state = 'playing';
+    api.render();
+    assert.strictEqual(api.equipTitle('').equippedTitle, '', 'Unequipping title must clear equippedTitle');
+
+    Object.keys(snap).forEach((k) => { api.saveData[k] = snap[k]; });
+    sandbox.localStorage.setItem(api.STORAGE_KEY, JSON.stringify(snap));
+  }
+
+  // 36. Local Hitstop / Shake decay to 0, excluded from network snapshot, settings toggle & touch CSS vars
+  {
+    resetBattleState();
+    api.updateUserSettings({ impactFeedback: true, touchScale: 115, touchOpacity: 60 });
+    assert.strictEqual(mockDoc.documentElement.style.getPropertyValue('--touch-scale'), '1.15', 'Touch scale slider must set --touch-scale CSS var');
+    assert.strictEqual(mockDoc.documentElement.style.getPropertyValue('--touch-opacity'), '0.60', 'Touch opacity slider must set --touch-opacity CSS var');
+    const storedSet = JSON.parse(sandbox.localStorage.getItem(api.SETTINGS_KEY));
+    assert.strictEqual(storedSet.touchScale, 115);
+    assert.strictEqual(storedSet.touchOpacity, 60);
+
+    // Trigger via WALL SLAM!
+    const pil = { id: 'hs_p', kind: 'pillar', solid: true, x: 700, y: 545, w: 74, d: 44, h: 138, hitFlash: 0 };
+    const mob = { x: 700, y: 545, vx: 300, hp: 1000, maxHp: 1000, stunTimer: 0, wallSlamCd: 0, kind: 'mob', dead: false };
+    assert.strictEqual(api.resolveObstacleCollision(mob, [pil], true).wallSlam, true);
+    assert.ok(api.G.visualHitstop >= 0.030 && api.G.visualHitstop <= 0.055, 'visualHitstop must be clamped in 30..55ms');
+    assert.ok(api.G.shakeAmp > 0, 'WALL SLAM must trigger camera shake');
+
+    // Network snapshot must NOT include visualHitstop or shakeAmp
+    const snapNet = api.buildHostSnapshot();
+    assert.strictEqual('visualHitstop' in snapNet, false, 'Snapshot must not include visualHitstop');
+    assert.strictEqual('shakeAmp' in snapNet, false, 'Snapshot must not include shakeAmp');
+
+    // Decay cleanly to exact 0
+    for (let i = 0; i < 30; i++) api.update(0.05);
+    assert.strictEqual(api.G.visualHitstop, 0, 'visualHitstop must decay to 0');
+    assert.strictEqual(api.G.shakeAmp, 0, 'shakeAmp must decay to 0');
+    assert.strictEqual(api.G.shakeX, 0);
+    assert.strictEqual(api.G.shakeY, 0);
+
+    // Disabled setting must suppress hitstop & shake
+    api.updateUserSettings({ impactFeedback: false });
+    assert.strictEqual(api.triggerImpactFeedback(50, 9), false);
+    assert.strictEqual(api.G.visualHitstop, 0);
+    assert.strictEqual(api.G.shakeAmp, 0);
+
+    api.updateUserSettings({ impactFeedback: true, touchScale: 100, touchOpacity: 85 });
+  }
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed (v2.3: QR code V2-V6 + canvas quiet zone, share invite fallback, ICE_SERVERS/10s timeout, RPG gear lock & stat diff, plus all v2.2.2 checks): 0 shadowBlur, PWA v2.3 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
+  console.log('✅ Smoke tests passed (v2.4: save transfer code WOW24:, blacksmith reforge & bag filter/sort, 16-boss codex & 8 honor titles, local hitstop/shake & touch CSS vars, plus all v2.3 checks): 0 shadowBlur, PWA v2.4 SW/icons, 8/8 MP3s, ?room=4829, 16 boss mechanics, coop sync/revive/resonance/MVP!');
 }
 
 runSmoke().catch((err) => {

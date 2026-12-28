@@ -1,7 +1,7 @@
 'use strict';
 
-const CACHE_NAME = 'wow-azeroth-warriors-v2.3';
-const APP_VER = '2.3';
+const CACHE_NAME = 'wow-azeroth-warriors-v2.4';
+const APP_VER = '2.4';
 const CORE_ASSETS = [
   './',
   './index.html',
