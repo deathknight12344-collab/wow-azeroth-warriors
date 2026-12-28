@@ -45,15 +45,15 @@ function runStaticChecks() {
 
   // index.html & sw.js checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.2.1'), 'index.html must display BUILD v2.2.1 watermark');
+  assert.ok(html.includes('BUILD v2.2.2'), 'index.html must display BUILD v2.2.2 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
   assert.ok(html.includes('sw.js'), 'index.html must register sw.js');
   assert.ok(html.includes('css/style.css'), 'index.html must link css/style.css');
   for (const js of jsFiles) {
-    assert.ok(html.includes(`src="${js}?v=2.2.1"`), `index.html must load ${js} with ?v=2.2.1 cache-busting query`);
+    assert.ok(html.includes(`src="${js}?v=2.2.2"`), `index.html must load ${js} with ?v=2.2.2 cache-busting query`);
   }
   const swSrc = readText('sw.js');
-  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.2.1'"), 'sw.js must use v2.2.1 cache name');
+  assert.ok(swSrc.includes("wow-azeroth-warriors-v2.2.2'"), 'sw.js must use v2.2.2 cache name');
   assert.ok(swSrc.includes("cache: 'reload'"), 'sw.js install must fetch core assets with cache:reload to bypass HTTP cache');
   assert.ok(!swSrc.includes('cache.addAll'), 'sw.js must not use cache.addAll (stale HTTP-cache risk)');
   assert.ok(swSrc.includes('ignoreSearch'), 'sw.js offline fallback must ignore ?v= query');
@@ -481,7 +481,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.2.1');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.2.2');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -769,7 +769,7 @@ async function runSmoke() {
   api.G.waveLocked = false;
   api.G.bossSpawned = false;
   api.G.aiCoopSim = true;
-  api.G.player2 = { slot: 2, def: api.HEROES[1], x: api.G.player.x + 15, y: api.G.player.y, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 100, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 0, iceTombHp: 0, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 0, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } };
+  api.G.player2 = { slot: 2, def: api.HEROES[1], x: api.G.player.x + 15, y: api.G.player.y, z: 0, vz: 0, facing: 1, hurtRecoverTimer: 0, stunTimer: 0, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 100, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 0, iceTombHp: 0, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 0, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } };
   api.G.player.hp = 0; api.G.player.downed = true; api.G.player.bleedoutTimer = 15.0; api.G.player.reviveProg = 0;
   for (let r = 0; r < 60; r++) api.update(0.05);
   assert.strictEqual(api.G.player.downed, false, 'Nearby teammate for 2.5s must revive downed player');
@@ -966,7 +966,7 @@ async function runSmoke() {
   {
     resetBattleState();
     api.G.aiCoopSim = false;
-    const mkP2 = () => ({ slot: 2, def: api.HEROES[1], x: 615, y: 545, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 0, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 0, iceTombHp: 0, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 99, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } });
+    const mkP2 = () => ({ slot: 2, def: api.HEROES[1], x: 615, y: 545, z: 0, vz: 0, facing: 1, hurtRecoverTimer: 0, stunTimer: 0, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 0, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 0, iceTombHp: 0, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 99, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } });
     api.G.player2 = mkP2();
     api.G.player.hp = 0; api.G.player.downed = true; api.G.player.bleedoutTimer = 15; api.G.player.reviveProg = 0;
     for (let i = 0; i < 20; i++) api.update(0.05);
@@ -988,8 +988,17 @@ async function runSmoke() {
     api.G.player2.hurtRecoverTimer = 0.4; // rescuer just got hit (hit-stun / knock-back window)
     api.update(0.05);
     assert.strictEqual(api.G.player.reviveProg, 0, 'rescuer being hit must reset the revive bar');
-    assert.ok(readText('js/engine.js').includes("rescuer.state === 'dodge'"), 'engine must also interrupt revive while rescuer dodges');
     api.G.player2.hurtRecoverTimer = 0;
+    // Actual dodge interruption path (no NaN coords)
+    for (let i = 0; i < 12; i++) api.update(0.05);
+    assert.ok(api.G.player.reviveProg > 0.4, 'revive bar must progress before dodge');
+    api.triggerHeroAction(api.G.player2, 'dodge');
+    assert.strictEqual(api.G.player2.state, 'dodge', 'rescuer must enter dodge state');
+    api.update(0.05);
+    assert.ok(Number.isFinite(api.G.player2.x) && Number.isFinite(api.G.player2.y), 'rescuer coords must stay finite during dodge');
+    assert.strictEqual(api.G.player.reviveProg, 0, 'rescuer dodging must reset the revive bar');
+    api.G.player2.state = 'idle'; api.G.player2.stateTimer = 0; api.G.player2.invuln = 0;
+    api.G.player2.x = 615; api.G.player2.y = 545;
     for (let i = 0; i < 60; i++) api.update(0.05);
     assert.strictEqual(api.G.player.downed, false, 'uninterrupted 2.5s must still revive');
   }
@@ -1065,13 +1074,146 @@ async function runSmoke() {
   assert.ok(readText('js/config.js').includes('366 / 384'), 'baseline ratio 366/384 must remain');
   assert.ok(readText('js/ui.js').includes('btnRogueConfirm'), 'roguelike confirm button must remain');
 
+
+  // ================= v2.2.2 batch-2 regression tests =================
+
+  // 25. #7 host snapshot includes bm, ob, ice-tomb, revive, egg timer & mech hint; client renders cleanly
+  {
+    resetBattleState();
+    api.G.obstacles = api.generateStageObstacles(api.STAGES[0], 'campaign');
+    const mockBoss = { key: 'wow_side_boss_ragnaros', name: '炎魔', x: 900, y: 545, atk: 120, maxHp: 5000, hp: 5000, dead: false, sigMech: api.BOSS_MECHANICS.wow_side_boss_ragnaros };
+    api.triggerBossSignatureMechanic(mockBoss, 'defile');
+    api.triggerBossSignatureMechanic(mockBoss, 'dark_glare');
+    api.triggerBossSignatureMechanic(mockBoss, 'deep_breath');
+    api.triggerBossSignatureMechanic(mockBoss, 'dual_flames');
+    api.triggerBossSignatureMechanic(mockBoss, 'ice_tomb');
+    api.triggerBossSignatureMechanic(mockBoss, 'iron_star');
+    api.triggerBossSignatureMechanic(mockBoss, 'sons_of_flame');
+    api.triggerBossSignatureMechanic(mockBoss, 'phoenix_egg');
+    api.G.activeMechHint = '⚠️ 測試機制預警';
+    api.G.activeMechHintTimer = 3.0;
+    api.G.player.downed = true; api.G.player.reviveProg = 1.25; api.G.player.bleedoutTimer = 11.4;
+    api.G.player2 = { slot: 2, def: api.HEROES[1], x: 640, y: 545, z: 0, vz: 0, facing: -1, hurtRecoverTimer: 0, stunTimer: 0, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 50, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 2.5, iceTombHp: 2, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 0, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } };
+    const snap = api.buildHostSnapshot();
+    assert.ok(Array.isArray(snap.ob) && snap.ob.length >= 4, 'snapshot must include 3D obstacles (ob)');
+    assert.ok(Array.isArray(snap.bm) && snap.bm.length === 7, 'snapshot must include all 7 bossMech types (bm)');
+    assert.strictEqual(snap.mh, '⚠️ 測試機制預警', 'snapshot must carry active mech hint (mh)');
+    assert.strictEqual(snap.p1.dn, true);
+    assert.strictEqual(snap.p1.rp, 1.25, 'snapshot must carry revive progress');
+    assert.strictEqual(snap.p1.bt, 12, 'snapshot must carry bleedout timer');
+    assert.strictEqual(snap.p2.it, 2.5, 'snapshot must carry ice tomb timer');
+    assert.strictEqual(snap.p2.ih, 2, 'snapshot must carry ice tomb hp');
+    const eggSnap = snap.en.find((e) => e.kd === 'mech_egg');
+    assert.ok(eggSnap && typeof eggSnap.et === 'number' && eggSnap.et > 0, 'snapshot must carry phoenix egg countdown');
+    // Render as client
+    const savedNet = { role: api.NET.role, connected: api.NET.connected, remoteSnapshot: api.NET.remoteSnapshot };
+    api.NET.role = 'client'; api.NET.connected = true; api.NET.remoteSnapshot = snap;
+    api.render();
+    api.updateClientHudDom(snap);
+    const bmb = mockDoc.getElementById('bossMechBadge');
+    if (bmb) assert.strictEqual(bmb.textContent, '⚠️ 測試機制預警', 'client HUD must sync bossMechBadge');
+    api.NET.role = savedNet.role; api.NET.connected = savedNet.connected; api.NET.remoteSnapshot = savedNet.remoteSnapshot;
+    api.G.obstacles = [];
+  }
+
+  // 26. #8 client receives resonance, renders banner/flash, and decrements timers to 0
+  {
+    resetBattleState();
+    const savedNet = { role: api.NET.role, connected: api.NET.connected, remoteSnapshot: api.NET.remoteSnapshot, send: api.NET.send };
+    api.NET.role = 'client'; api.NET.connected = true; api.NET.send = () => {};
+    api.NET.remoteSnapshot = api.buildHostSnapshot();
+    api.G.flashAlpha = 0; api.G.resonanceTimer = 0; api.G.resonanceBanner = '';
+    api.NET.handleClientReceive({ type: 'resonance', p1Name: '聖騎士', p2Name: '索爾' });
+    assert.ok(api.G.resonanceTimer > 2.0, 'client must start resonanceTimer on resonance packet');
+    assert.ok(api.G.flashAlpha > 0.4, 'client must start flashAlpha on resonance packet');
+    api.render();
+    for (let i = 0; i < 60; i++) api.update(0.05);
+    assert.strictEqual(api.G.flashAlpha, 0, 'client flashAlpha must decay to 0');
+    assert.strictEqual(api.G.resonanceTimer, 0, 'client resonanceTimer must decay to 0');
+    assert.strictEqual(api.G.resonanceBanner, '', 'client resonanceBanner must clear when timer ends');
+    api.NET.role = savedNet.role; api.NET.connected = savedNet.connected; api.NET.remoteSnapshot = savedNet.remoteSnapshot; api.NET.send = savedNet.send;
+  }
+
+  // 27. #9 disconnect recovery: Host -> AI takeover (no wipe on AI bleedout); Client -> return to lobby
+  {
+    resetBattleState();
+    const savedNet = { role: api.NET.role, connected: api.NET.connected, remoteSnapshot: api.NET.remoteSnapshot, send: api.NET.send };
+    api.G.aiCoopSim = false;
+    api.G.p2AiTakeover = false;
+    api.G.player2 = { slot: 2, def: api.HEROES[1], x: 300, y: 545, z: 0, vz: 0, facing: 1, hurtRecoverTimer: 0, stunTimer: 0, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 0, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 0, iceTombHp: 0, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 0, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } };
+    api.NET.role = 'host'; api.NET.connected = true; api.NET.send = () => {};
+    api.NET._handleConnectionLost(true, '⚠️ 隊友已斷開連線');
+    assert.strictEqual(api.NET.connected, false);
+    assert.strictEqual(api.G.p2AiTakeover, true, 'host disconnect must hand P2 over to AI');
+    assert.strictEqual(api.G.state, 'playing', 'host must stay in battle after P2 disconnects');
+    // If taken-over P2 bleeds out while P1 is alive, P2 leaves instead of wiping the run
+    api.G.player.downed = false; api.G.player.x = 900;
+    api.G.player2.downed = true; api.G.player2.bleedoutTimer = 0.01; api.G.player2.reviveProg = 0;
+    api.update(0.05);
+    assert.strictEqual(api.G.state, 'playing', 'disconnected AI P2 bleedout must not wipe a living P1');
+    assert.strictEqual(api.G.player2, null, 'disconnected AI P2 must be safely removed on bleedout');
+    assert.strictEqual(api.G.p2AiTakeover, false);
+
+    // Client disconnect returns safely to lobby
+    api.G.state = 'playing';
+    api.NET.role = 'client'; api.NET.connected = true; api.NET.remoteSnapshot = { camX: 0 };
+    api.NET._handleConnectionLost(false, '⚠️ 隊友已斷開連線');
+    assert.strictEqual(api.NET.connected, false);
+    assert.strictEqual(api.NET.role, 'solo', 'client disconnect must reset role to solo');
+    assert.strictEqual(api.NET.remoteSnapshot, null, 'client disconnect must clear remoteSnapshot');
+    assert.strictEqual(api.G.state, 'lobby', 'client disconnect in battle must return to lobby');
+    assert.strictEqual(mockDoc.getElementById('lobbyScreen').classList.contains('active'), true, 'lobby screen must be active after client disconnect');
+    api.NET.role = savedNet.role; api.NET.connected = savedNet.connected; api.NET.remoteSnapshot = savedNet.remoteSnapshot; api.NET.send = savedNet.send;
+  }
+
+  // 28. #10 AI hazard avoidance vectors & dodge trigger
+  {
+    resetBattleState();
+    const mkAi = (x, y) => ({ slot: 2, def: api.HEROES[1], x, y, z: 0, vz: 0, facing: 1, hurtRecoverTimer: 0, stunTimer: 0, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 0, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 0, iceTombHp: 0, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 0, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } });
+
+    // (a) ground hazard red circle near warning expiry -> move away + dodge
+    const ai1 = mkAi(520, 545);
+    api.G.hazards = [{ x: 500, y: 545, radius: 90, timer: 0.2, maxTimer: 1.5, dmg: 100 }];
+    const mvHz = api.updateAiCoopBuddy(ai1, 0.016);
+    assert.ok(mvHz.ix > 0.5, 'AI must move away from hazard circle');
+    assert.strictEqual(ai1.state, 'dodge', 'AI must dodge right before hazard detonates');
+
+    // (b) defile pool -> steer outward
+    resetBattleState();
+    const ai2 = mkAi(500, 545);
+    api.G.bossMechs = [{ type: 'defile', state: 'active', x: 540, y: 545, radius: 100, warnTimer: 0 }];
+    const avDefile = api.computeAiHazardAvoidance(ai2);
+    assert.ok(avDefile.active && avDefile.ix < -0.5, 'AI must steer away from defile pool');
+
+    // (c) dark_glare laser -> perpendicular avoidance & dodge when active and close
+    resetBattleState();
+    const ai3 = mkAi(600, 545);
+    api.G.bossMechs = [{ type: 'dark_glare', state: 'active', x: 900, y: 505, angle: Math.PI, length: 600, width: 32, warnTimer: 0 }];
+    const avLaser = api.computeAiHazardAvoidance(ai3);
+    assert.ok(avLaser.active && avLaser.wantDodge, 'AI must evade and dodge active dark_glare beam');
+
+    // (d) deep_breath -> run toward green safe zone
+    resetBattleState();
+    const ai4 = mkAi(200, 545);
+    api.G.bossMechs = [{ type: 'deep_breath', state: 'warn', safeX: 900, safeY: 545, safeR: 90, warnTimer: 0.4 }];
+    const avSafe = api.computeAiHazardAvoidance(ai4);
+    assert.ok(avSafe.active && avSafe.ix > 0.8 && avSafe.wantDodge, 'AI must sprint & dodge toward deep_breath safe zone');
+
+    // (e) incoming enemy projectile -> sidestep + dodge
+    resetBattleState();
+    const ai5 = mkAi(500, 545);
+    api.G.projectiles = [{ from: 'enemy', x: 420, y: 545, vx: 500, vy: 0, dmg: 80, life: 1.0 }];
+    const avProj = api.computeAiHazardAvoidance(ai5);
+    assert.ok(avProj.active && Math.abs(avProj.iy) > 0.5 && avProj.wantDodge, 'AI must sidestep and dodge incoming projectile');
+  }
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed (v2.2.1 batch 1: SW reload cache, WALL SLAM anti-chain, pillar-safe eggs/adds, salvage safety, save migration, revive interrupts, AI ice interval, pause_req, audio unlock): 0 forbidden blur calls, PWA v2.2 SW/icons, portrait CSS, 5 tabs, 8/8 MP3s, ?room=4829, RPG gear/sets/level/quests, 3D WALL SLAM, 16 boss mechanics, coop 2.5s revive/resonance/MVP, random encounters!');
+  console.log('✅ Smoke tests passed (v2.2.2 batch 2: snapshot bm/ob/overlays, client resonance decay, disconnect recovery, AI hazard avoidance, dodge revive interrupt): 0 forbidden blur calls, PWA v2.2 SW/icons, portrait CSS, 5 tabs, 8/8 MP3s, ?room=4829, RPG gear/sets/level/quests, 3D WALL SLAM, 16 boss mechanics, coop 2.5s revive/resonance/MVP, random encounters!');
 }
 
 runSmoke().catch((err) => {

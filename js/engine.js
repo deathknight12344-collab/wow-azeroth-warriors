@@ -13,6 +13,7 @@ const G = {
   qaSpeed: false,
   qaBossJump: false,
   aiCoopSim: false,
+  p2AiTakeover: false,
   player2: null,
   ultStrikes: [],
   stageIdx: 0,
@@ -370,6 +371,7 @@ function initStage(keepPlayerProgress) {
   G.merchantDone = false;
   G.banners = [];
   G.totems = [];
+  G.p2AiTakeover = false;
   G.bossMechs = [];
   G.activeMechHint = '';
   G.activeMechHintTimer = 0;
@@ -2149,7 +2151,7 @@ function updateHeroUnit(p, ix, iy, dt, isBossP3) {
   if (p.state === 'dodge') {
     p.stateTimer -= dt;
     const dashSpd = 700 * G.buffs.spdMul;
-    p.x += (ix !== 0 ? Math.sign(ix) : p.facing) * dashSpd * dt;
+    p.x += (ix !== 0 ? Math.sign(ix) : (p.facing || 1)) * dashSpd * dt;
     p.y += iy * 240 * dt;
     if (p.stateTimer <= 0) p.state = 'idle';
   } else if (p.state === 'guard') {
@@ -2186,6 +2188,164 @@ function updateHeroUnit(p, ix, iy, dt, isBossP3) {
   p.y = Math.max(LANE_TOP, Math.min(LANE_BOTTOM, p.y));
 }
 
+// v2.2.2：AI 隊友危險避讓向量（G.bossMechs / G.hazards / G.projectiles），必要預警期觸發 dodge
+function computeAiHazardAvoidance(p2) {
+  if (!p2 || p2.downed) return { active: false, ix: 0, iy: 0, wantDodge: false };
+  let ax = 0, ay = 0;
+  let wantDodge = false;
+  const centerX = G.lockMinX + CANVAS_W * 0.5;
+  const centerY = (LANE_TOP + LANE_BOTTOM) * 0.5;
+  const pushAway = (cx, cy, weight) => {
+    let dx = p2.x - cx;
+    let dy = p2.y - cy;
+    let d = Math.hypot(dx, dy);
+    if (d < 1) {
+      dx = centerX - p2.x;
+      dy = centerY - p2.y;
+      d = Math.hypot(dx, dy) || 1;
+      if (d < 1) { dx = 1; dy = 0; d = 1; }
+    }
+    ax += (dx / d) * weight;
+    ay += (dy / d) * weight;
+  };
+  const pushPerpFromSeg = (x1, y1, x2, y2, px, py, weight) => {
+    const sx = x2 - x1, sy = y2 - y1;
+    const lenSq = sx * sx + sy * sy;
+    let t = lenSq > 0.0001 ? ((px - x1) * sx + (py - y1) * sy) / lenSq : 0;
+    t = Math.max(0, Math.min(1, t));
+    const cx = x1 + t * sx, cy = y1 + t * sy;
+    let dx = px - cx, dy = py - cy;
+    let d = Math.hypot(dx, dy);
+    if (d < 1) {
+      const len = Math.sqrt(lenSq) || 1;
+      dx = -sy / len;
+      dy = sx / len;
+      d = 1;
+    }
+    ax += (dx / d) * weight;
+    ay += (dy / d) * weight;
+  };
+
+  // 1. 16 魔王專屬機制
+  if (Array.isArray(G.bossMechs)) {
+    for (let i = 0; i < G.bossMechs.length; i++) {
+      const m = G.bossMechs[i];
+      if (!m) continue;
+      if (m.type === 'deep_breath') {
+        const dx = m.safeX - p2.x, dy = m.safeY - p2.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > m.safeR * 0.72) {
+          const d = dist || 1;
+          ax += (dx / d) * 3.5;
+          ay += (dy / d) * 3.5;
+          if (m.state === 'warn' && (m.warnTimer || 0) <= 0.45 && dist > m.safeR * 0.92) {
+            wantDodge = true;
+          }
+        }
+      } else if (m.type === 'defile') {
+        const dist = Math.hypot(p2.x - m.x, p2.y - m.y);
+        if (dist < m.radius + 48) {
+          pushAway(m.x, m.y, 2.6);
+          if (m.state === 'warn' && (m.warnTimer || 0) <= 0.35 && dist < m.radius) {
+            wantDodge = true;
+          }
+        }
+      } else if (m.type === 'dark_glare') {
+        const ex = m.x + Math.cos(m.angle || 0) * (m.length || 680);
+        const ey = m.y + Math.sin(m.angle || 0) * ((m.length || 680) * 0.42);
+        const bw = m.width || 32;
+        const dist = pointToSegDist(p2.x, p2.y - 40, m.x, m.y, ex, ey);
+        if (dist < bw + 56) {
+          pushPerpFromSeg(m.x, m.y, ex, ey, p2.x, p2.y - 40, 2.8);
+          if ((m.state === 'active' && dist < bw + 28) || (m.state === 'warn' && (m.warnTimer || 0) <= 0.35 && dist < bw + 30)) {
+            wantDodge = true;
+          }
+        }
+      } else if (m.type === 'dual_flames' && m.c1 && m.c2) {
+        const d1 = Math.hypot(p2.x - m.c1.x, p2.y - m.c1.y);
+        const d2 = Math.hypot(p2.x - m.c2.x, p2.y - m.c2.y);
+        const dSeg = pointToSegDist(p2.x, p2.y, m.c1.x, m.c1.y, m.c2.x, m.c2.y);
+        if (d1 < m.radius + 36) pushAway(m.c1.x, m.c1.y, 2.4);
+        if (d2 < m.radius + 36) pushAway(m.c2.x, m.c2.y, 2.4);
+        if (dSeg < 58) pushPerpFromSeg(m.c1.x, m.c1.y, m.c2.x, m.c2.y, p2.x, p2.y, 2.4);
+        if (m.state === 'warn' && (m.warnTimer || 0) <= 0.35 && (d1 < m.radius || d2 < m.radius || dSeg < 34)) {
+          wantDodge = true;
+        }
+      } else if (m.type === 'ice_tomb') {
+        const dist = Math.hypot(p2.x - m.targetX, p2.y - m.targetY);
+        if (dist < m.radius + 40) {
+          pushAway(m.targetX, m.targetY, 2.6);
+          if ((m.warnTimer || 0) <= 0.35 && dist < m.radius + 10) wantDodge = true;
+        }
+      } else if (m.type === 'iron_star') {
+        const halfBand = (m.laneH || 90) * 0.55 + 24;
+        if (Math.abs(p2.y - m.laneY) < halfBand) {
+          const roomAbove = (m.laneY - halfBand) - LANE_TOP;
+          const roomBelow = LANE_BOTTOM - (m.laneY + halfBand);
+          let dirY = p2.y >= m.laneY ? 1 : -1;
+          if (dirY < 0 && roomAbove < 20) dirY = 1;
+          else if (dirY > 0 && roomBelow < 20) dirY = -1;
+          ay += dirY * 3.0;
+          if (m.state === 'active' && Math.abs(p2.x - m.x) < 160) wantDodge = true;
+        }
+      }
+    }
+  }
+
+  // 2. 一般地面紅圈危害 G.hazards
+  if (Array.isArray(G.hazards)) {
+    for (let i = 0; i < G.hazards.length; i++) {
+      const hz = G.hazards[i];
+      if (!hz) continue;
+      const dist = Math.hypot(p2.x - hz.x, p2.y - hz.y);
+      if (dist < hz.radius + 36) {
+        pushAway(hz.x, hz.y, 2.6);
+        if ((hz.timer || 0) <= 0.35 && dist < hz.radius + 10) wantDodge = true;
+      }
+    }
+  }
+
+  // 3. 敵方投射物 G.projectiles
+  if (Array.isArray(G.projectiles)) {
+    for (let i = 0; i < G.projectiles.length; i++) {
+      const pr = G.projectiles[i];
+      if (!pr || pr.from !== 'enemy') continue;
+      const rx = p2.x - pr.x, ry = p2.y - pr.y;
+      const dist = Math.hypot(rx, ry);
+      if (dist >= 190) continue;
+      const pvx = pr.vx || 0, pvy = pr.vy || 0;
+      const dot = rx * pvx + ry * pvy;
+      if (dot <= 0) continue;
+      const vLen = Math.hypot(pvx, pvy) || 1;
+      const perpDist = Math.abs(rx * pvy - ry * pvx) / vLen;
+      if (perpDist < 62) {
+        // 垂直彈道側移，避免貼住上下車道邊界
+        let nx = -pvy / vLen, ny = pvx / vLen;
+        if (rx * nx + ry * ny < 0) { nx = -nx; ny = -ny; }
+        if (p2.y <= LANE_TOP + 28 && ny < 0) ny = -ny;
+        else if (p2.y >= LANE_BOTTOM - 28 && ny > 0) ny = -ny;
+        ax += nx * 2.2;
+        ay += ny * 2.2;
+        if (dist < 105) wantDodge = true;
+      }
+    }
+  }
+
+  const mag = Math.hypot(ax, ay);
+  if (mag < 0.05) return { active: false, ix: 0, iy: 0, wantDodge: false };
+
+  // 邊界防頂牆修正
+  if (p2.y <= LANE_TOP + 22 && ay < 0) {
+    ay = 0;
+    if (Math.abs(ax) < 0.2) ax = p2.x < centerX ? 1 : -1;
+  } else if (p2.y >= LANE_BOTTOM - 22 && ay > 0) {
+    ay = 0;
+    if (Math.abs(ax) < 0.2) ax = p2.x < centerX ? 1 : -1;
+  }
+  const fMag = Math.hypot(ax, ay) || 1;
+  return { active: true, ix: ax / fMag, iy: ay / fMag, wantDodge };
+}
+
 function updateAiCoopBuddy(p2, dt) {
   if (!p2 || p2.downed) return { ix: 0, iy: 0 };
   // v2.2.1：AI 掙脫寒冰墳墓加 0.25 秒間隔（原本每幀連點，約 3 幀就破冰）
@@ -2198,6 +2358,17 @@ function updateAiCoopBuddy(p2, dt) {
     return { ix: 0, iy: 0 };
   }
   p2._aiIceCd = 0;
+  // v2.2.2：AI 主動避開紅圈／污染／雷射／投射物，必要預警期觸發閃避 dodge
+  p2._aiDodgeCd = Math.max(0, (p2._aiDodgeCd || 0) - dt);
+  const avoid = computeAiHazardAvoidance(p2);
+  if (avoid.active) {
+    if (Math.abs(avoid.ix) > 0.08) p2.facing = avoid.ix > 0 ? 1 : -1;
+    if (avoid.wantDodge && p2._aiDodgeCd <= 0 && p2.state !== 'dodge' && (p2.invuln || 0) <= 0) {
+      p2._aiDodgeCd = 1.2;
+      triggerHeroAction(p2, 'dodge');
+    }
+    return { ix: avoid.ix, iy: avoid.iy };
+  }
   if (G.player && G.player.downed) {
     const dx = G.player.x - p2.x, dy = G.player.y - p2.y;
     const d = Math.hypot(dx, dy) || 1;
@@ -2228,9 +2399,51 @@ function updateAiCoopBuddy(p2, dt) {
 }
 
 // ================= 主更新迴圈 =================
+// v2.2.2：雙人斷線收尾處理（Host 轉 AI 接管不拖累團滅；Client 清空快照安全回大廳）
+function handleCoopDisconnect(wasHost) {
+  const inBattle = (G.state === 'playing' || G.state === 'paused' || G.state === 'rogue' || G.state === 'prep' || G.state === 'merchant');
+  if (wasHost) {
+    if (inBattle && G.player2) {
+      G.p2AiTakeover = true;
+      NET.p2Input = { ix: 0, iy: 0 };
+      if (G.player2.downed) {
+        G.player2.bleedoutTimer = Math.max(G.player2.bleedoutTimer || 0, 15.0);
+      }
+      const nm2 = document.getElementById('hudHeroNameP2');
+      if (nm2 && G.player2.def) nm2.textContent = 'AI接管 ' + G.player2.def.name;
+      showToast('⚠️ P2 隊友已斷線，已自動轉由 AI 接管繼續作戰！');
+    } else {
+      showToast('⚠️ P2 隊友已斷開連線');
+      if (typeof renderLobby === 'function') renderLobby();
+    }
+  } else {
+    NET.remoteSnapshot = null;
+    G.flashAlpha = 0;
+    G.resonanceTimer = 0;
+    G.resonanceBanner = '';
+    if (typeof NET !== 'undefined' && NET.disconnect) NET.disconnect(true);
+    if (inBattle) {
+      if (typeof returnToLobby === 'function') returnToLobby(true);
+      showToast('⚠️ 與房主連線中斷，已安全返回主大廳！');
+      if (typeof NET !== 'undefined' && NET.updateStatusUi) {
+        NET.updateStatusUi('⚠️ 與房主連線中斷，已返回大廳', '#ff8787');
+      }
+    } else {
+      showToast('⚠️ 與房主連線中斷');
+      if (typeof renderLobby === 'function') renderLobby();
+    }
+  }
+}
+
 function update(dt) {
   if (G.state !== 'playing') return;
   if (NET.role === 'client' && NET.connected) {
+    // v2.2.2：Client 端也遞減合體無雙橫幅與全螢幕閃光計時器
+    if (G.flashAlpha > 0) G.flashAlpha = Math.max(0, G.flashAlpha - dt * 1.4);
+    if (G.resonanceTimer > 0) {
+      G.resonanceTimer = Math.max(0, G.resonanceTimer - dt);
+      if (G.resonanceTimer <= 0) G.resonanceBanner = '';
+    }
     let cix = 0, ciy = 0;
     if (keys['a'] || keys['arrowleft']) cix -= 1;
     if (keys['d'] || keys['arrowright']) cix += 1;
@@ -2401,7 +2614,10 @@ function update(dt) {
     G.coopUltWindow.timer = Math.max(0, G.coopUltWindow.timer - dt);
     if (G.coopUltWindow.timer <= 0) G.coopUltWindow.ownerSlot = 0;
   }
-  if (G.resonanceTimer > 0) G.resonanceTimer = Math.max(0, G.resonanceTimer - dt);
+  if (G.resonanceTimer > 0) {
+    G.resonanceTimer = Math.max(0, G.resonanceTimer - dt);
+    if (G.resonanceTimer <= 0) G.resonanceBanner = '';
+  }
   if (G.activeMechHintTimer > 0) {
     G.activeMechHintTimer = Math.max(0, G.activeMechHintTimer - dt);
     if (G.activeMechHintTimer <= 0) G.activeMechHint = '';
@@ -2411,7 +2627,7 @@ function update(dt) {
     let ix2 = 0, iy2 = 0;
     if (NET.role === 'host' && NET.connected) {
       ix2 = NET.p2Input.ix; iy2 = NET.p2Input.iy;
-    } else if (G.aiCoopSim) {
+    } else if (G.aiCoopSim || G.p2AiTakeover) {
       const ai = updateAiCoopBuddy(G.player2, dt);
       ix2 = ai.ix; iy2 = ai.iy;
     }
@@ -2443,6 +2659,15 @@ function update(dt) {
       } else {
         downedP.bleedoutTimer = Math.max(0, (downedP.bleedoutTimer || 0) - dt);
         if (downedP.bleedoutTimer <= 0 && G.state === 'playing') {
+          // v2.2.2：斷線後由 AI 接管的 P2 失血歸零只安全撤離，不拖累活著的 P1 團滅
+          if (downedP === G.player2 && G.p2AiTakeover && G.player && !G.player.downed) {
+            G.player2 = null;
+            G.p2AiTakeover = false;
+            const p2Hud = document.getElementById('p2Hud');
+            if (p2Hud) p2Hud.classList.remove('active');
+            showToast('⚠️ 斷線的 P2 AI 隊友已撤離戰場，你仍可單人繼續作戰！');
+            return;
+          }
           showToast(`💀 ${downedP.def.name} 瀕死失血過多，小隊團滅！`);
           finishRun(false);
         }
@@ -2994,34 +3219,7 @@ function update(dt) {
     const now = performance.now();
     if (now - NET.lastSyncTime >= 50) {
       NET.lastSyncTime = now;
-      NET.send({
-        type: 'snap',
-        s: {
-          stIdx: G.stageIdx, mode: G.mode, camX: Math.round(G.camX), waveIndex: G.waveIndex,
-          kills: G.kills, combo: G.combo, gold: G.gold, honor: G.earnedHonor,
-          p1: {
-            id: G.player.def.id, x: Math.round(G.player.x), y: Math.round(G.player.y),
-            f: G.player.facing, st: G.player.state, hp: Math.ceil(G.player.hp), mhp: G.player.maxHp,
-            mp: Math.ceil(G.player.mp), mmp: G.player.maxMp, rg: Math.ceil(G.player.rage), mrg: G.player.maxRage,
-            dn: G.player.downed
-          },
-          p2: G.player2 ? {
-            id: G.player2.def.id, x: Math.round(G.player2.x), y: Math.round(G.player2.y),
-            f: G.player2.facing, st: G.player2.state, hp: Math.ceil(G.player2.hp), mhp: G.player2.maxHp,
-            mp: Math.ceil(G.player2.mp), mmp: G.player2.maxMp, rg: Math.ceil(G.player2.rage), mrg: G.player2.maxRage,
-            dn: G.player2.downed, cds: G.player2.cds
-          } : null,
-          en: G.enemies.map(e => ({
-            k: e.key, x: Math.round(e.x), y: Math.round(e.y), z: Math.round(e.z), f: e.facing,
-            st: e.state, hp: Math.ceil(e.hp), mhp: e.maxHp, ar: Math.ceil(e.armor), mar: e.maxArmor,
-            sc: e.scale, kd: e.kind, nm: e.name, t3: e.isThreeFrame, tg: e.telegraph, ph: e.phase || 1, bh: e.barHp || e.maxHp
-          })),
-          hz: G.hazards.map(h => ({ x: Math.round(h.x), y: Math.round(h.y), r: h.radius, t: h.timer, mt: h.maxTimer })),
-          pr: G.props.map(pr => ({ k: pr.key, x: Math.round(pr.x), y: Math.round(pr.y) })),
-          dr: G.drops.map(dr => ({ k: dr.key, x: Math.round(dr.x), y: Math.round(dr.y) })),
-          pj: G.projectiles.map(pj => ({ x: Math.round(pj.x), y: Math.round(pj.y), c: pj.color || '#ffd43b', r: pj.radius || 12 }))
-        }
-      });
+      NET.send({ type: 'snap', s: buildHostSnapshot() });
     }
   }
   // 自動檢查點：每 2 秒儲存一次，防手機轉向重整跳出
@@ -3057,6 +3255,149 @@ function drawSpriteAnchored(img, screenX, groundY, elevationZ, heightPx, flipX, 
 }
 
 
+// v2.2.2：Host 快照建立（含輕量 bm 魔王機制、ob 3D 障礙物、冰墓與戰復狀態、機制橫幅提示）
+function buildHostSnapshot() {
+  const packPlayer = (p, includeCds) => {
+    if (!p) return null;
+    const o = {
+      id: p.def.id, x: Math.round(p.x), y: Math.round(p.y),
+      f: p.facing, st: p.state, hp: Math.ceil(p.hp), mhp: p.maxHp,
+      mp: Math.ceil(p.mp), mmp: p.maxMp, rg: Math.ceil(p.rage), mrg: p.maxRage,
+      dn: !!p.downed,
+      it: (p.iceTombTimer || 0) > 0 ? Number(p.iceTombTimer.toFixed(2)) : 0,
+      ih: p.iceTombHp || 0,
+      rp: p.downed ? Number((p.reviveProg || 0).toFixed(2)) : 0,
+      bt: p.downed ? Math.ceil(p.bleedoutTimer || 0) : 0
+    };
+    if (includeCds) o.cds = p.cds;
+    return o;
+  };
+  const round1 = (v) => Number(Math.max(0, v || 0).toFixed(1));
+  const bm = (G.bossMechs || []).map(m => {
+    const base = { type: m.type, state: m.state, color: m.color, name: m.name || '' };
+    if (m.type === 'defile') {
+      return Object.assign(base, { warnTimer: round1(m.warnTimer), x: Math.round(m.x), y: Math.round(m.y), radius: Math.round(m.radius) });
+    }
+    if (m.type === 'flame_core') {
+      return Object.assign(base, { timer: round1(m.timer), x: Math.round(m.x), y: Math.round(m.y) });
+    }
+    if (m.type === 'dark_glare') {
+      return Object.assign(base, { warnTimer: round1(m.warnTimer), x: Math.round(m.x), y: Math.round(m.y), angle: Number((m.angle || 0).toFixed(3)), length: m.length, width: m.width });
+    }
+    if (m.type === 'deep_breath') {
+      return Object.assign(base, { warnTimer: round1(m.warnTimer), safeX: Math.round(m.safeX), safeY: Math.round(m.safeY), safeR: Math.round(m.safeR) });
+    }
+    if (m.type === 'dual_flames') {
+      return Object.assign(base, { warnTimer: round1(m.warnTimer), c1: { x: Math.round(m.c1.x), y: Math.round(m.c1.y) }, c2: { x: Math.round(m.c2.x), y: Math.round(m.c2.y) }, radius: Math.round(m.radius) });
+    }
+    if (m.type === 'ice_tomb') {
+      return Object.assign(base, { warnTimer: round1(m.warnTimer), targetX: Math.round(m.targetX), targetY: Math.round(m.targetY), radius: Math.round(m.radius) });
+    }
+    if (m.type === 'iron_star') {
+      return Object.assign(base, { warnTimer: round1(m.warnTimer), x: Math.round(m.x), laneY: Math.round(m.laneY), laneH: Math.round(m.laneH) });
+    }
+    return base;
+  });
+  return {
+    stIdx: G.stageIdx, mode: G.mode, camX: Math.round(G.camX), waveIndex: G.waveIndex,
+    kills: G.kills, combo: G.combo, gold: G.gold, honor: G.earnedHonor,
+    mh: (G.activeMechHintTimer > 0 && G.activeMechHint) ? G.activeMechHint : '',
+    p1: packPlayer(G.player, false),
+    p2: packPlayer(G.player2, true),
+    en: (G.enemies || []).map(e => {
+      const eo = {
+        k: e.key, x: Math.round(e.x), y: Math.round(e.y), z: Math.round(e.z), f: e.facing,
+        st: e.state, hp: Math.ceil(e.hp), mhp: e.maxHp, ar: Math.ceil(e.armor), mar: e.maxArmor,
+        sc: e.scale, kd: e.kind, nm: e.name, t3: e.isThreeFrame, tg: e.telegraph, ph: e.phase || 1, bh: e.barHp || e.maxHp
+      };
+      if (e.kind === 'mech_egg') eo.et = round1(e.eggTimer);
+      return eo;
+    }),
+    hz: (G.hazards || []).map(h => ({ x: Math.round(h.x), y: Math.round(h.y), r: h.radius, t: h.timer, mt: h.maxTimer })),
+    ob: (G.obstacles || []).map(o => ({
+      kind: o.kind, solid: !!o.solid, theme: o.theme,
+      x: Math.round(o.x), y: Math.round(o.y), w: o.w, d: o.d, h: o.h,
+      hitFlash: o.hitFlash > 0 ? 1 : 0
+    })),
+    bm,
+    pr: (G.props || []).map(pr => ({ k: pr.key, x: Math.round(pr.x), y: Math.round(pr.y) })),
+    dr: (G.drops || []).map(dr => ({ k: dr.key, x: Math.round(dr.x), y: Math.round(dr.y) })),
+    pj: (G.projectiles || []).map(pj => ({ x: Math.round(pj.x), y: Math.round(pj.y), c: pj.color || '#ffd43b', r: pj.radius || 12 }))
+  };
+}
+
+// v2.2.2：Host/Client 共用繪製 — 玩家寒冰墳墓＋瀕死 2.5s 圓形戰復讀條
+function drawPlayerStatusOverlay(sx, y, opts) {
+  if (!ctx || !opts) return;
+  if ((opts.iceTombTimer || 0) > 0) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(56,189,248,0.38)';
+    ctx.strokeStyle = '#bae6fd';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(sx, y - 195);
+    ctx.lineTo(sx + 48, y - 95);
+    ctx.lineTo(sx + 34, y);
+    ctx.lineTo(sx - 34, y);
+    ctx.lineTo(sx - 48, y - 95);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '900 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillText(`🧊 連點掙脫 (${opts.iceTombHp || 0})`, sx, y - 208);
+    ctx.restore();
+  }
+  if (!opts.showLabel && !opts.downed) return;
+  ctx.save();
+  if (opts.downed) {
+    const pct = Math.max(0, Math.min(1, (opts.reviveProg || 0) / 2.5));
+    const cy = y - 228;
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(sx, cy, 20, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = '#4ade80';
+    ctx.beginPath(); ctx.arc(sx, cy, 20, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2); ctx.stroke();
+    ctx.font = '900 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fde047';
+    ctx.fillText(pct > 0 ? `💚 戰復 ${Math.round(pct * 100)}%` : `💀 瀕死 ${Math.ceil(opts.bleedoutTimer || 0)}s`, sx, cy - 28);
+  } else {
+    ctx.font = '900 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = opts.labelColor || '#ffe066';
+    ctx.fillText(opts.label || 'P1', sx, y - 218);
+  }
+  ctx.restore();
+}
+
+// v2.2.2：Host/Client 共用繪製 — 全螢幕閃光與合體無雙「艾澤拉斯共鳴」橫幅（純路徑／純填色）
+function drawResonanceAndFlashOverlay() {
+  if (!ctx) return;
+  if (G.flashAlpha > 0) {
+    ctx.save(); ctx.globalAlpha = G.flashAlpha; ctx.fillStyle = G.flashColor;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H); ctx.restore();
+  }
+  if (G.resonanceTimer > 0 && G.resonanceBanner) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, G.resonanceTimer);
+    ctx.fillStyle = 'rgba(10,14,24,0.72)';
+    ctx.fillRect(0, 210, CANVAS_W, 88);
+    ctx.strokeStyle = '#ffe066';
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(0, 210); ctx.lineTo(CANVAS_W, 210); ctx.moveTo(0, 298); ctx.lineTo(CANVAS_W, 298); ctx.stroke();
+    ctx.font = '900 38px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe066';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 6;
+    ctx.strokeText(G.resonanceBanner, CANVAS_W / 2, 266);
+    ctx.fillText(G.resonanceBanner, CANVAS_W / 2, 266);
+    ctx.restore();
+  }
+}
+
 function renderClientSnapshot(s) {
   const st = currentStageDef();
   const bgImg = getImg(st.bg);
@@ -3078,7 +3419,19 @@ function renderClientSnapshot(s) {
     ctx.beginPath(); ctx.ellipse(sx, hz.y, hz.r, hz.r * 0.42, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     ctx.restore();
   });
+  // v2.2.2：同步地面裂谷／寒冰帶與 16 魔王專屬機制預警
+  (s.ob || []).forEach(obs => {
+    if (!obs.solid && obs.x >= s.camX - 220 && obs.x <= s.camX + CANVAS_W + 220) {
+      draw3DObstacle(obs, s.camX);
+    }
+  });
+  drawBossMechanics(s.camX, s.bm || []);
   const list = [];
+  (s.ob || []).forEach(obs => {
+    if (obs.solid && obs.x >= s.camX - 180 && obs.x <= s.camX + CANVAS_W + 180) {
+      list.push({ y: obs.y, t: 'ob', o: obs });
+    }
+  });
   (s.pr || []).forEach(pr => list.push({ y: pr.y, t: 'pr', o: pr }));
   (s.dr || []).forEach(dr => list.push({ y: dr.y, t: 'dr', o: dr }));
   (s.en || []).forEach(e => list.push({ y: e.y, t: 'e', o: e }));
@@ -3086,7 +3439,9 @@ function renderClientSnapshot(s) {
   if (s.p2) list.push({ y: s.p2.y, t: 'p', o: s.p2, tag: 'P2' });
   list.sort((a, b) => a.y - b.y);
   list.forEach(it => {
-    if (it.t === 'pr') {
+    if (it.t === 'ob') {
+      draw3DObstacle(it.o, s.camX);
+    } else if (it.t === 'pr') {
       drawSpriteAnchored(getImg(it.o.k), it.o.x - s.camX, it.o.y, 0, 125, false, 0, 1);
     } else if (it.t === 'dr') {
       drawSpriteAnchored(getImg(it.o.k), it.o.x - s.camX, it.o.y, 14, 96, false, 0, 1);
@@ -3101,6 +3456,12 @@ function renderClientSnapshot(s) {
         ctx.restore();
       }
       drawSpriteAnchored(getImg(`${e.k}_${fr}`) || getImg(`${e.k}_idle`), sx, e.y, e.z || 0, 220 * e.sc, e.f === 1, 0, 1);
+      if (e.kd === 'mech_egg' && typeof e.et === 'number') {
+        ctx.save();
+        ctx.font = '900 13px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fde68a';
+        ctx.fillText(`🔥 火蛋 ${e.et.toFixed(1)}s`, sx, e.y - 210 * e.sc);
+        ctx.restore();
+      }
       if (e.kd !== 'boss') {
         const bw = 72 * e.sc;
         ctx.fillStyle = 'rgba(0,0,0,0.68)';
@@ -3113,12 +3474,16 @@ function renderClientSnapshot(s) {
       const sx = p.x - s.camX;
       const fr = (p.st === 'windup') ? 'windup' : (p.st === 'strike' ? 'strike' : 'idle');
       drawSpriteAnchored(getImg(`${p.id}_${fr}`) || getImg(`${p.id}_idle`), sx, p.y, 0, 238, p.f === -1, 0, p.dn ? 0.4 : 1);
-      ctx.save();
-      ctx.font = '800 14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = it.tag === 'P2' ? '#69db7c' : '#ffd43b';
-      ctx.fillText(p.dn ? `${it.tag} 倒地待救` : it.tag, sx, p.y - 216);
-      ctx.restore();
+      drawPlayerStatusOverlay(sx, p.y, {
+        iceTombTimer: p.it || 0,
+        iceTombHp: p.ih || 0,
+        downed: !!p.dn,
+        reviveProg: p.rp || 0,
+        bleedoutTimer: p.bt || 0,
+        showLabel: true,
+        label: it.tag === 'P2' ? 'P2 隊友' : 'P1',
+        labelColor: it.tag === 'P2' ? '#8ce99a' : '#ffe066'
+      });
     }
   });
   (s.pj || []).forEach(pj => {
@@ -3127,6 +3492,7 @@ function renderClientSnapshot(s) {
     ctx.beginPath(); ctx.arc(pj.x - s.camX, pj.y - 80, pj.r, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   });
+  drawResonanceAndFlashOverlay();
 }
 
 // ================= v2.1 軟體繪製 3D 立體地形障礙（純漸層繪製） =================
@@ -3247,9 +3613,10 @@ function draw3DObstacle(obs, camX) {
 }
 
 // ================= v2.2 繪製 16 大魔王專屬機制（純漸層／基本路徑） =================
-function drawBossMechanics(camX) {
-  if (!ctx || !Array.isArray(G.bossMechs) || G.bossMechs.length === 0) return;
-  G.bossMechs.forEach((m) => {
+function drawBossMechanics(camX, mechList) {
+  const list = Array.isArray(mechList) ? mechList : G.bossMechs;
+  if (!ctx || !Array.isArray(list) || list.length === 0) return;
+  list.forEach((m) => {
     ctx.save();
     if (m.type === 'defile') {
       const sx = m.x - camX;
@@ -3264,7 +3631,7 @@ function drawBossMechanics(camX) {
         ctx.fillStyle = '#f3e8ff';
         ctx.font = '900 13px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(`⚠️ ${m.name} ${m.warnTimer.toFixed(1)}s`, sx, m.y - m.radius * 0.42 - 8);
+        ctx.fillText(`⚠️ ${m.name || ''} ${(m.warnTimer || 0).toFixed(1)}s`, sx, m.y - m.radius * 0.42 - 8);
       } else {
         const grad = ctx.createRadialGradient(sx, m.y, 10, sx, m.y, m.radius);
         grad.addColorStop(0, 'rgba(15,5,28,0.88)');
@@ -3293,7 +3660,7 @@ function drawBossMechanics(camX) {
       ctx.font = '900 13px sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fde68a';
-      ctx.fillText(`🔥 熔岩核心 ${m.timer.toFixed(1)}s`, sx, m.y - 36);
+      ctx.fillText(`🔥 熔岩核心 ${(m.timer || 0).toFixed(1)}s`, sx, m.y - 36);
     } else if (m.type === 'dark_glare') {
       const sx = m.x - camX;
       const ex = sx + Math.cos(m.angle) * m.length;
@@ -3337,7 +3704,7 @@ function drawBossMechanics(camX) {
       ctx.font = '900 15px sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#bbf7d0';
-      ctx.fillText(m.state === 'warn' ? `🟢 安全區 ${m.warnTimer.toFixed(1)}s` : '🟢 安全區', sx, m.safeY - 4);
+      ctx.fillText(m.state === 'warn' ? `🟢 安全區 ${(m.warnTimer || 0).toFixed(1)}s` : '🟢 安全區', sx, m.safeY - 4);
     } else if (m.type === 'dual_flames') {
       const x1 = m.c1.x - camX, y1 = m.c1.y;
       const x2 = m.c2.x - camX, y2 = m.c2.y;
@@ -3369,7 +3736,7 @@ function drawBossMechanics(camX) {
       ctx.font = '900 13px sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#e0f2fe';
-      ctx.fillText(`🧊 寒冰墳墓 ${m.warnTimer.toFixed(1)}s`, sx, m.targetY - 38);
+      ctx.fillText(`🧊 寒冰墳墓 ${(m.warnTimer || 0).toFixed(1)}s`, sx, m.targetY - 38);
     } else if (m.type === 'iron_star') {
       ctx.fillStyle = m.state === 'warn' ? 'rgba(244,63,94,0.25)' : 'rgba(244,63,94,0.14)';
       ctx.fillRect(0, m.laneY - m.laneH * 0.5, CANVAS_W, m.laneH);
@@ -3679,43 +4046,16 @@ function render() {
         ctx.restore();
       }
       drawSpriteAnchored(img, sx, p.y, p.z + bob, 238, p.facing === -1, p.hitFlash, alpha);
-      if (p.iceTombTimer > 0) {
-        ctx.save();
-        ctx.fillStyle = 'rgba(56,189,248,0.38)';
-        ctx.strokeStyle = '#bae6fd';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(sx, p.y - 195);
-        ctx.lineTo(sx + 48, p.y - 95);
-        ctx.lineTo(sx + 34, p.y);
-        ctx.lineTo(sx - 34, p.y);
-        ctx.lineTo(sx - 48, p.y - 95);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        ctx.font = '900 13px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#e0f2fe';
-        ctx.fillText(`🧊 連點掙脫 (${p.iceTombHp})`, sx, p.y - 208);
-        ctx.restore();
-      }
-      if (G.player2) {
-        ctx.save();
-        if (p.downed) {
-          const pct = Math.max(0, Math.min(1, (p.reviveProg || 0) / 2.5));
-          const cy = p.y - 228;
-          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-          ctx.lineWidth = 6;
-          ctx.beginPath(); ctx.arc(sx, cy, 20, 0, Math.PI * 2); ctx.stroke();
-          ctx.strokeStyle = '#4ade80';
-          ctx.beginPath(); ctx.arc(sx, cy, 20, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2); ctx.stroke();
-          ctx.font = '900 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fde047';
-          ctx.fillText(pct > 0 ? `💚 戰復 ${Math.round(pct * 100)}%` : `💀 瀕死 ${Math.ceil(p.bleedoutTimer || 0)}s`, sx, cy - 28);
-        } else {
-          ctx.font = '900 13px sans-serif'; ctx.textAlign = 'center';
-          ctx.fillStyle = p.slot === 2 ? '#8ce99a' : '#ffe066';
-          ctx.fillText(p.slot === 2 ? 'P2 隊友' : 'P1', sx, p.y - 218);
-        }
-        ctx.restore();
-      }
+      drawPlayerStatusOverlay(sx, p.y, {
+        iceTombTimer: p.iceTombTimer || 0,
+        iceTombHp: p.iceTombHp || 0,
+        downed: !!p.downed,
+        reviveProg: p.reviveProg || 0,
+        bleedoutTimer: p.bleedoutTimer || 0,
+        showLabel: !!G.player2,
+        label: p.slot === 2 ? (G.p2AiTakeover ? 'AI接管 P2' : 'P2 隊友') : 'P1',
+        labelColor: p.slot === 2 ? '#8ce99a' : '#ffe066'
+      });
     }
   }
 
@@ -3771,27 +4111,7 @@ function render() {
     });
     ctx.restore();
   }
-  if (G.flashAlpha > 0) {
-    ctx.save(); ctx.globalAlpha = G.flashAlpha; ctx.fillStyle = G.flashColor;
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H); ctx.restore();
-  }
-  if (G.resonanceTimer > 0 && G.resonanceBanner) {
-    ctx.save();
-    ctx.globalAlpha = Math.min(1, G.resonanceTimer);
-    ctx.fillStyle = 'rgba(10,14,24,0.72)';
-    ctx.fillRect(0, 210, CANVAS_W, 88);
-    ctx.strokeStyle = '#ffe066';
-    ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.moveTo(0, 210); ctx.lineTo(CANVAS_W, 210); ctx.moveTo(0, 298); ctx.lineTo(CANVAS_W, 298); ctx.stroke();
-    ctx.font = '900 38px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffe066';
-    ctx.strokeStyle = '#000';
-    ctx.lineWidth = 6;
-    ctx.strokeText(G.resonanceBanner, CANVAS_W / 2, 266);
-    ctx.fillText(G.resonanceBanner, CANVAS_W / 2, 266);
-    ctx.restore();
-  }
+  drawResonanceAndFlashOverlay();
 }
 
 

@@ -443,6 +443,12 @@ function updateClientHudDom(s) {
       if (cc) cc.textContent = `${s.combo} HIT!`;
     }
   }
+  const bmb = document.getElementById('bossMechBadge');
+  if (bmb) {
+    const showMech = !!s.mh;
+    bmb.classList.toggle('active', showMech);
+    if (showMech) bmb.textContent = s.mh;
+  }
 }
 
 
@@ -996,6 +1002,7 @@ function returnToLobby(fromRemote) {
     NET.send({ type: 'lobby' });
   }
   G.combo = 0; G.comboTimer = 0; G.multiKill = 0; G.multiKillTimer = 0; G.feverTimer = 0;
+  G.p2AiTakeover = false;
   G.state = 'lobby';
   document.getElementById('battleHud').classList.remove('active');
   document.getElementById('touchControls').classList.remove('active');
@@ -1381,6 +1388,8 @@ if (typeof window !== 'undefined') {
     computeCoopMvp, buildCoopMvpHtml, triggerRandomCorridorEncounter, damageCaptiveCage,
     // v2.2.1
     isPointInSolidObstacle, findFreeSpawnSpot, loadSave, normalizeGearItem, STORAGE_KEY, SAVE_VERSION,
-    finishRun, togglePause, isLowRarityGear, BAG_MAX_SIZE
+    finishRun, togglePause, isLowRarityGear, BAG_MAX_SIZE,
+    // v2.2.2
+    buildHostSnapshot, updateClientHudDom, handleCoopDisconnect, computeAiHazardAvoidance, drawResonanceAndFlashOverlay
   };
 }

@@ -146,6 +146,20 @@ const NET = {
     }
   },
 
+  // v2.2.2：統一斷線收尾入口（防重入：先清 connected/timers/p2Input 再委派 handleCoopDisconnect）
+  _handleConnectionLost(isHost, reasonMsg) {
+    const wasConnected = this.connected;
+    const prevRole = this.role;
+    this.connected = false;
+    this._clearTimers();
+    this.p2Input = { ix: 0, iy: 0 };
+    if (reasonMsg) this.updateStatusUi(reasonMsg, '#ff8787');
+    if (wasConnected) {
+      const hostSide = (typeof isHost === 'boolean') ? isHost : (prevRole === 'host');
+      if (typeof handleCoopDisconnect === 'function') handleCoopDisconnect(hostSide);
+    }
+  },
+
   _onPeerChannelOpen(isHost) {
     this._clearTimers();
     this.connected = true;
@@ -231,9 +245,7 @@ const NET = {
       } catch (e) {}
     };
     dc.onclose = () => {
-      this.connected = false;
-      this._clearTimers();
-      this.updateStatusUi('⚠️ 雙機直連已斷開', '#ff8787');
+      this._handleConnectionLost(isHost, '⚠️ 雙機直連已斷開');
     };
   },
   async rtcCreateOffer() {
@@ -248,7 +260,9 @@ const NET = {
       const dc = pc.createDataChannel('wow-arcade-coop', { ordered: true });
       this._setupRtcChannel(dc, true);
       pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'failed') {
+        if (this.connected && (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'closed')) {
+          this._handleConnectionLost(true, '⚠️ 雙機直連已中斷');
+        } else if (pc.iceConnectionState === 'failed') {
           this.updateStatusUi('❌ NAT 穿透失敗，建議兩台手機連同一個 Wi-Fi 或開熱點再試！', '#ff8787');
         }
       };
@@ -282,7 +296,9 @@ const NET = {
       this.rtcPc = pc;
       pc.ondatachannel = (ev) => this._setupRtcChannel(ev.channel, false);
       pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'failed') {
+        if (this.connected && (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'closed')) {
+          this._handleConnectionLost(false, '⚠️ 雙機直連已中斷');
+        } else if (pc.iceConnectionState === 'failed') {
           this.updateStatusUi('❌ NAT 穿透失敗，建議兩台手機連同一個 Wi-Fi 或開熱點再試！', '#ff8787');
         }
       };
@@ -330,9 +346,7 @@ const NET = {
       else this.handleClientReceive(data);
     });
     conn.on('close', () => {
-      this.connected = false;
-      this._clearTimers();
-      this.updateStatusUi('⚠️ 隊友已斷開連線', '#ff8787');
+      this._handleConnectionLost(isHost, '⚠️ 隊友已斷開連線');
     });
     conn.on('error', () => {
       this.updateStatusUi('⚠️ 房號連線異常，建議改用「📋 零伺服器直連碼」分頁！', '#ff8787');
