@@ -529,6 +529,12 @@ function updateHudDom(force) {
   }
   const bnb = document.getElementById('bannerBadge');
   if (bnb) bnb.classList.toggle('active', G.banners.some(bn => Math.hypot(p.x - bn.x, p.y - bn.y) < 165));
+  const bmb = document.getElementById('bossMechBadge');
+  if (bmb) {
+    const showMech = !!(G.activeMechHint && G.activeMechHintTimer > 0);
+    bmb.classList.toggle('active', showMech);
+    if (showMech) bmb.textContent = G.activeMechHint;
+  }
 
   const boss = G.enemies.find(e => e.kind === 'boss');
   const bossHud = document.getElementById('bossHud');
@@ -1352,6 +1358,8 @@ if (typeof window !== 'undefined') {
     autoEquipBestGear, enhanceGearItem, getEnhanceCost, salvageSingleGear, salvageLowRarityGear,
     computeEquippedBonuses, getGearEffectiveStats, getGearPowerScore,
     getHeroRpgInfo, grantHeroRpgExp, generateBattleQuests,
-    generateStageObstacles, resolveObstacleCollision, spawnGearDrop, renderGearTab
+    generateStageObstacles, resolveObstacleCollision, spawnGearDrop, renderGearTab,
+    BOSS_MECHANICS, triggerBossSignatureMechanic, triggerAzerothResonance,
+    computeCoopMvp, buildCoopMvpHtml, triggerRandomCorridorEncounter, damageCaptiveCage
   };
 }

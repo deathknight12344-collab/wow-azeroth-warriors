@@ -90,7 +90,27 @@ const REAL_JUKEBOX_IDS = [
   'raid_sanctum', 'raid_scourge_boss1', 'boss_enrage', 'victory'
 ];
 
-const BUILD_VERSION = 'v2.1';
+const BUILD_VERSION = 'v2.2';
+
+// ================= v2.2 16 大魔王經典團本專屬機制映射表 =================
+const BOSS_MECHANICS = {
+  wow_side_boss_arthas:     { type: 'defile',        name: '污染 (Defile)',         cd: 11.0, warnDur: 1.4, color: '#a855f7', hint: '拉離黑水！站入會每秒擴大！' },
+  wow_side_boss_ragnaros:   { type: 'sons_of_flame', name: '烈焰之子',               cd: 14.0, warnDur: 1.3, color: '#fb923c', hint: '限時擊殺 3 隻烈焰之子阻止核心爆炸！' },
+  wow_exp_boss_cthun:       { type: 'dark_glare',    name: '黑暗凝視',               cd: 10.5, warnDur: 1.4, color: '#ef4444', hint: '順時針雷射掃射！用 L/Space 閃避穿過或繞背！' },
+  wow_exp_boss_onyxia:      { type: 'deep_breath',   name: '深呼吸龍息',             cd: 11.5, warnDur: 1.5, color: '#f97316', hint: '飛空龍息掃場！快躲進綠色安全區！' },
+  wow_exp_boss_deathwing:   { type: 'deep_breath',   name: '大災變深呼吸',           cd: 11.0, warnDur: 1.5, color: '#dc2626', hint: '斜向滅世龍息！快躲進綠色安全區！' },
+  wow_exp_boss_nefarian:    { type: 'deep_breath',   name: '暗影烈焰吐息',           cd: 11.5, warnDur: 1.4, color: '#9333ea', hint: '全場暗影烈焰！快進綠色安全區！' },
+  wow_side_boss_illidan:    { type: 'dual_flames',   name: '埃辛諾斯烈焰雙火圈',     cd: 10.5, warnDur: 1.3, color: '#4ade80', hint: '避開雙邪能火圈與連線！' },
+  wow_exp_boss_kaelthas:    { type: 'phoenix_egg',   name: '鳳凰涅槃火蛋',           cd: 13.0, warnDur: 1.3, color: '#f59e0b', hint: '8 秒內打爆鳳凰火蛋阻止重生！' },
+  wow_side_boss_kelthuzad:  { type: 'ice_tomb',      name: '寒冰墳墓',               cd: 10.5, warnDur: 1.3, color: '#38bdf8', hint: '避開冰環！被凍住時連點攻擊或由隊友打破！' },
+  wow_side_boss_sindragosa: { type: 'ice_tomb',      name: '極寒冰墓',               cd: 10.5, warnDur: 1.4, color: '#60a5fa', hint: '避開極寒冰環！中招連點掙脫或隊友破冰！' },
+  wow_side_boss_garrosh:    { type: 'iron_star',     name: '鋼鐵之星滾輪',           cd: 9.5,  warnDur: 1.4, color: '#f43f5e', hint: '巨輪橫向衝撞！上下 Y 軸錯位閃避！' },
+  wow_exp_boss_vashj:       { type: 'sons_of_flame', name: '孢子核心突襲',           cd: 13.0, warnDur: 1.3, color: '#22c55e', hint: '攔截 3 隻孢子核心防止能量暴走！' },
+  wow_exp_boss_archimonde:  { type: 'defile',        name: '末日之火污染',           cd: 11.0, warnDur: 1.4, color: '#22c55e', hint: '遠離擴張中的末日之火！' },
+  wow_exp_boss_kiljaeden:   { type: 'deep_breath',   name: '千魂之暗・藍龍護罩',     cd: 12.0, warnDur: 1.6, color: '#6366f1', hint: '快躲進綠色藍龍護罩免疫全場暗爆！' },
+  wow_exp_boss_yoggsaron:   { type: 'dark_glare',    name: '瘋狂凝視',               cd: 10.5, warnDur: 1.4, color: '#a855f7', hint: '古神視線順時針掃射！閃避無敵幀穿過！' },
+  wow_exp_boss_guldan:      { type: 'dark_glare',    name: '薩格拉斯邪能掃射',       cd: 10.0, warnDur: 1.4, color: '#4ade80', hint: '邪能雷射順時針橫掃！閃避穿過或繞背！' }
+};
 // 四段式冷卻時間基準（秒）：主武 0s / 次武短 CD 3.0s / 重招中 CD 7.5s / 大絕長 CD 22.0s
 const SKILL_CDS = { wep1: 0, wep2: 3.0, wep3: 7.5, wep4: 22.0 };
 const STORAGE_KEY = 'tjk_wow_arcade_save_v1';

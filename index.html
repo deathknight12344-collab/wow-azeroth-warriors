@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0a0c12">
 <link rel="manifest" href="manifest.json">
-<title>魔獸經典團本：艾澤拉斯無雙 v2.1</title>
+<title>魔獸經典團本：艾澤拉斯無雙 v2.2</title>
 <link rel="stylesheet" href="css/style.css">
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
 <script>window.addEventListener("load",function(){if(typeof window.Peer==="undefined"){var _ps=document.createElement("script");_ps.src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js";document.head.appendChild(_ps);}});</script>
@@ -17,13 +17,13 @@
 <div id="app">
   <canvas id="gameCanvas" width="1280" height="720"></canvas>
 </div>
-<div id="buildWatermark">BUILD v2.1</div>
+<div id="buildWatermark">BUILD v2.2</div>
 <div id="toastMsg"></div>
 
-<!-- v2.1 TIER 0 ASSET LOADING OVERLAY -->
+<!-- v2.2 TIER 0 ASSET LOADING OVERLAY -->
 <div id="assetLoadingScreen" class="screen-overlay active">
   <div class="loading-box">
-    <div class="loading-title">⚔️ 艾澤拉斯無雙 v2.1</div>
+    <div class="loading-title">⚔️ 艾澤拉斯無雙 v2.2</div>
     <div id="loadingStatusText">正在載入艾澤拉斯核心素材…</div>
     <div class="loading-bar-track"><div id="loadingBarFill"></div></div>
     <div id="loadingDetailText">準備連線至遠端共用素材庫 (v2.0.0)</div>
@@ -34,8 +34,8 @@
 <div id="lobbyScreen" class="screen-overlay active">
   <div class="lobby-header">
     <div class="lobby-title-block">
-      <div class="game-title">⚔️ 魔獸經典團本：艾澤拉斯無雙 v2.1</div>
-      <div class="game-sub">RPG 刷寶紙娃娃 × 3D 立體地形障礙 × 7200px 8 波史詩長廊 × 8 首真實交響配樂 × 雙人連線</div>
+      <div class="game-title">⚔️ 魔獸經典團本：艾澤拉斯無雙 v2.2</div>
+      <div class="game-sub">16 魔王專屬團本機制 × 雙人戰復／合體無雙／MVP × 長廊奇遇 × RPG 紙娃娃 × 3D 地形障礙</div>
       <div id="portraitNotice">建議橫持手機／平板享受最佳 2.5D 街機無雙體驗</div>
     </div>
     <div class="header-right">
@@ -121,7 +121,7 @@
   <div id="tab-coop" class="tab-panel">
     <div style="background:rgba(43,138,62,0.22);border:1px solid #8ce99a;border-radius:10px;padding:8px 12px;font-size:12px;line-height:1.5;">
       <b style="color:#8ce99a;">👥 SCP 射擊同款・雙軌雙機連線（綜合 3.5× 雙打挑戰）：</b>
-      小兵怪海 <b>2.2× 數量 × 1.5× 血量</b>、魔王 <b>3.0× 血量 × 2.4× 護甲</b>，隊友倒地靠近 <b>1.8 秒拉起復活</b>，全隊軍功 +50%！
+      小兵怪海 <b>2.2× 數量 × 1.5× 血量</b>、魔王 <b>3.0× 血量 × 2.4× 護甲</b>，隊友倒地進入 15 秒瀕死，靠近 <b>2.5 秒戰復讀條拉起</b>，雙滿怒觸發<b>合體無雙・艾澤拉斯共鳴</b>，結算附 <b>MVP 看板</b>！
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <button id="netTabDirectBtn" class="btn btn-sm btn-primary" style="flex:1;">📋 零伺服器直連碼（推薦・免中繼伺服器 100% 直連）</button>
@@ -271,6 +271,7 @@
     <div id="questBadge" class="status-pill" style="background:rgba(45,140,210,0.3);border:1px solid #74c0fc;color:#d0ebff;">📜 懸賞任務</div>
     <div id="bannerBadge" class="status-pill" style="background:rgba(245,204,108,0.28);border:1px solid #ffe066;color:#fff3bf;">🚩 戰旗光環生效中</div>
     <div id="prepLoadoutBadge" class="status-pill">🎒 整備強化生效中</div>
+    <div id="bossMechBadge" class="status-pill" style="background:rgba(220,38,38,0.34);border:1px solid #ff8787;color:#ffe3e3;">⚠️ 魔王機制</div>
   </div>
 
   <div id="questTrackerPanel" class="quest-tracker"></div>

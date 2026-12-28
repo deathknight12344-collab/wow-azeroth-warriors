@@ -43,15 +43,16 @@ function runStaticChecks() {
   assert.strictEqual(manifest.theme_color, '#0a0c12');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2, 'manifest.json must include icons array');
 
-  // index.html checks
+  // index.html & sw.js checks
   const html = readText('index.html');
-  assert.ok(html.includes('BUILD v2.1'), 'index.html must display BUILD v2.1 watermark');
+  assert.ok(html.includes('BUILD v2.2'), 'index.html must display BUILD v2.2 watermark');
   assert.ok(html.includes('manifest.json'), 'index.html must link manifest.json');
   assert.ok(html.includes('sw.js'), 'index.html must register sw.js');
   assert.ok(html.includes('css/style.css'), 'index.html must link css/style.css');
   for (const js of jsFiles) {
     assert.ok(html.includes(`src="${js}"`), `index.html must load ${js}`);
   }
+  assert.ok(readText('sw.js').includes('wow-azeroth-warriors-v2.2'), 'sw.js must use v2.2 cache name');
 
   // css/style.css checks
   const css = readText('css/style.css');
@@ -470,7 +471,7 @@ async function runSmoke() {
 
   const api = sandbox.__WOW_ARCADE__;
   assert.ok(api, 'window.__WOW_ARCADE__ must be exported');
-  assert.strictEqual(api.BUILD_VERSION, 'v2.1');
+  assert.strictEqual(api.BUILD_VERSION, 'v2.2');
   assert.strictEqual(api.ASSET_VER, '2.0.0');
   assert.strictEqual(api.ASSETS_BASE, 'https://deathknight12344-collab.github.io/taojinke-assets');
   assert.strictEqual(api.HEROES.length, 8, 'Must preserve 8 heroes');
@@ -692,13 +693,119 @@ async function runSmoke() {
   api.renderGearTab();
   api.render();
 
+  // 11. v2.2 16 Boss Signature Mechanics
+  const bossKeys = api.STAGES.filter((s) => s.boss).map((s) => s.boss);
+  assert.strictEqual(bossKeys.length, 16, 'Must have 16 bosses');
+  for (const bk of bossKeys) {
+    assert.ok(api.BOSS_MECHANICS[bk], `Missing BOSS_MECHANICS for ${bk}`);
+    assert.ok(api.BOSS_MECHANICS[bk].warnDur >= 1.2, `Boss ${bk} warnDur must be >= 1.2s`);
+  }
+  api.G.bossMechs = [];
+  api.G.enemies = [];
+  api.G.hitstop = 0;
+  api.G.bossClearTimer = 0;
+  api.G.slowMoTimer = 0;
+  api.G.waveLocked = false;
+  api.G.bossSpawned = false;
+  api.G.player.state = 'idle';
+  api.G.player.stateTimer = 0;
+  api.G.player.downed = false;
+  const mockArthas = { key: 'wow_side_boss_arthas', name: '巫妖王阿薩斯', x: 900, y: 545, atk: 120, maxHp: 5000, hp: 5000, dead: false, sigMech: api.BOSS_MECHANICS.wow_side_boss_arthas };
+  const defile = api.triggerBossSignatureMechanic(mockArthas, 'defile');
+  assert.ok(defile && defile.type === 'defile' && defile.state === 'warn', 'Defile must start in warn state');
+  api.G.player.x = defile.x; api.G.player.y = defile.y; api.G.player.invuln = 0; api.G.qaGod = false;
+  defile.state = 'active';
+  const defileR0 = defile.radius;
+  const pHp0 = api.G.player.hp;
+  api.G.state = 'playing';
+  api.update(0.5);
+  assert.ok(defile.radius > defileR0, 'Defile radius must grow when player stands inside');
+  assert.ok(api.G.player.hp < pHp0, 'Defile must damage player standing inside');
+
+  // C'Thun Dark Glare clockwise rotation & dodge immunity
+  api.G.bossMechs = [];
+  api.G.state = 'playing';
+  api.G.waveLocked = false;
+  api.G.bossSpawned = false;
+  api.G.player.state = 'idle';
+  api.G.player.downed = false;
+  const mockCthun = { key: 'wow_exp_boss_cthun', name: '古神克蘇恩', x: 900, y: 545, atk: 120, maxHp: 5000, hp: 5000, dead: false, sigMech: api.BOSS_MECHANICS.wow_exp_boss_cthun };
+  const glare = api.triggerBossSignatureMechanic(mockCthun, 'dark_glare');
+  assert.ok(glare && glare.type === 'dark_glare', 'Dark Glare must spawn');
+  glare.state = 'active';
+  const ang0 = glare.angle;
+  api.G.player.x = mockCthun.x - 200; api.G.player.y = mockCthun.y; api.G.player.invuln = 1.0;
+  api.update(0.2);
+  assert.ok(glare.angle > ang0, 'Dark Glare laser must rotate clockwise');
+
+  // Ragnaros Sons of Flame (3 adds marching toward core)
+  api.G.bossMechs = [];
+  api.G.enemies = [];
+  const mockRag = { key: 'wow_side_boss_ragnaros', name: '炎魔拉格納羅斯', x: 900, y: 545, atk: 120, maxHp: 5000, hp: 5000, dead: false, sigMech: api.BOSS_MECHANICS.wow_side_boss_ragnaros };
+  api.triggerBossSignatureMechanic(mockRag, 'sons_of_flame');
+  assert.strictEqual(api.G.enemies.filter((e) => e.kind === 'mech_add').length, 3, 'Sons of Flame must spawn 3 adds');
+
+  // Trigger remaining boss signature mechanics & render cleanly
+  api.triggerBossSignatureMechanic(mockRag, 'deep_breath');
+  api.triggerBossSignatureMechanic(mockRag, 'dual_flames');
+  api.triggerBossSignatureMechanic(mockRag, 'phoenix_egg');
+  api.triggerBossSignatureMechanic(mockRag, 'ice_tomb');
+  api.triggerBossSignatureMechanic(mockRag, 'iron_star');
+  api.render();
+
+  // 12. v2.2 Co-op 15s bleedout / 2.5s revive / Azeroth Resonance / MVP
+  api.G.bossMechs = [];
+  api.G.state = 'playing';
+  api.G.waveLocked = false;
+  api.G.bossSpawned = false;
+  api.G.aiCoopSim = true;
+  api.G.player2 = { slot: 2, def: api.HEROES[1], x: api.G.player.x + 15, y: api.G.player.y, hp: 1000, maxHp: 1000, mp: 100, maxMp: 100, rage: 100, maxRage: 100, downed: false, reviveProg: 0, bleedoutTimer: 0, iceTombTimer: 0, iceTombHp: 0, cds: { wep2: 0, wep3: 0, wep4: 0 }, invuln: 0, hitFlash: 0, state: 'idle', stateTimer: 0, guardWindow: 0, dashAttackWindow: 0, comboReset: 0, legendaryTimer: 0, stridePhase: 0, gearBonuses: { atk: 0, hp: 0, crit: 0, spd: 0, critDmg: 0 }, rpgInfo: { lv: 1, atkAdd: 0, hpAdd: 0 } };
+  api.G.player.hp = 0; api.G.player.downed = true; api.G.player.bleedoutTimer = 15.0; api.G.player.reviveProg = 0;
+  for (let r = 0; r < 60; r++) api.update(0.05);
+  assert.strictEqual(api.G.player.downed, false, 'Nearby teammate for 2.5s must revive downed player');
+  assert.strictEqual(api.G.player.hp, Math.round(api.G.player.maxHp * 0.45), 'Revived player must restore 45% HP');
+
+  // Azeroth Resonance combo ult
+  api.G.enemies = [{ kind: 'mob', key: 'wow_side_mob_fel_orc', name: 'TestMob', x: api.G.player.x + 80, y: api.G.player.y, z: 0, vz: 0, vx: 0, hp: 5000, maxHp: 5000, armor: 500, maxArmor: 500, dead: false, scale: 1, state: 'idle', hitFlash: 0, stunTimer: 0, freezeTimer: 0, enteredArena: true }];
+  const resBefore = api.G.resonanceCount || 0;
+  api.triggerAzerothResonance(api.G.player, api.G.player2);
+  assert.strictEqual(api.G.resonanceCount, resBefore + 1, 'triggerAzerothResonance must increment resonanceCount');
+  assert.ok(api.G.enemies[0].armor < 500, 'Azeroth Resonance must heavily break enemy armor');
+
+  // Co-op MVP scoreboard
+  const mvpStats = {
+    p1: { damage: 15000, breaks: 4, kills: 20, maxCombo: 45 },
+    p2: { damage: 8000, breaks: 1, kills: 8, maxCombo: 18 }
+  };
+  const mvp = api.computeCoopMvp(mvpStats);
+  assert.strictEqual(mvp.winner, 'p1', 'Higher contributor must win MVP');
+  const mvpHtml = api.buildCoopMvpHtml('聖騎士', '死亡騎士', mvpStats);
+  assert.ok(mvpHtml.includes('MVP 團本之星'), 'MVP HTML must display crown title');
+
+  // 13. v2.2 Corridor Random Encounters (Treasure Goblin & Captive Rescue)
+  api.G.enemies = [];
+  const stonesBeforeGob = api.saveData.enhanceStones;
+  const bagBeforeGob = api.saveData.bag.length;
+  const encGob = api.triggerRandomCorridorEncounter('treasure_goblin');
+  assert.ok(encGob && encGob.entity && encGob.entity.kind === 'enc_goblin', 'Must spawn enc_goblin');
+  api.damageEnemy(encGob.entity, 99999, true, false, false, 0, false, null, api.G.player, false);
+  assert.ok(api.saveData.enhanceStones >= stonesBeforeGob + 18, 'Killing enc_goblin must grant enhance stones');
+  assert.ok(api.G.drops.some((d) => d.kind === 'gear' && (d.gear.rarity === 'epic' || d.gear.rarity === 'legendary')), 'Killing enc_goblin must drop epic/legendary gear beam');
+
+  const encCap = api.triggerRandomCorridorEncounter('captive_rescue');
+  assert.ok(encCap && encCap.cage && !encCap.cage.broken, 'Must spawn captive cage');
+  api.damageCaptiveCage(999);
+  assert.ok(api.G.captiveCage.broken && api.G.captiveNpc && api.G.captiveNpc.timer >= 34, 'Breaking cage must spawn 35s captive NPC');
+  api.render();
+  assert.ok(bagBeforeGob >= 0);
+
   // Clean up timers so Node exits cleanly
   api.audio._stopAllDecks();
   api.audio._stopWebAudioBgm();
   for (const id of activeIntervals) clearInterval(id);
   for (const id of activeTimeouts) clearTimeout(id);
 
-  console.log('✅ Smoke tests passed (v2.1): 0 forbidden blur calls, PWA SW/icons, portrait CSS, 5 tabs, 8/8 MP3s, ?room=4829, boss enrage BGM, rogue confirm, gear loot/equip/enhance/salvage, 3 sets, RPG leveling, 3 quests, 3D obstacle WALL SLAM!');
+  console.log('✅ Smoke tests passed (v2.2): 0 forbidden blur calls, PWA v2.2 SW/icons, portrait CSS, 5 tabs, 8/8 MP3s, ?room=4829, RPG gear/sets/level/quests, 3D WALL SLAM, 16 boss mechanics, coop 2.5s revive/resonance/MVP, random encounters!');
 }
 
 runSmoke().catch((err) => {

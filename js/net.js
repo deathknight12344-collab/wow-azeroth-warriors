@@ -493,6 +493,14 @@ const NET = {
       audio.playSfx(d.id);
     } else if (d.type === 'bgm') {
       audio.playBgm(d.id);
+    } else if (d.type === 'resonance') {
+      G.resonanceTimer = 2.6;
+      G.resonanceBanner = `⚡ 艾澤拉斯共鳴：${d.p1Name || 'P1'} × ${d.p2Name || 'P2'}！⚡`;
+      G.flashAlpha = 0.55;
+      G.flashColor = '#ffe066';
+      audio.playSfx('sfx_explosion');
+      audio.playSfx('sfx_multikill');
+      showToast('⚡ 雙人合體無雙【艾澤拉斯共鳴】發動！');
     }
   }
 };

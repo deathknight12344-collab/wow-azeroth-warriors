@@ -84,7 +84,23 @@ const G = {
   battleQuests: [],
   wallSlamsRun: 0,
   obstacles: [],
-  fgParticles: []
+  fgParticles: [],
+  // v2.2 魔王專屬機制、雙人合體無雙、MVP 統計與長廊隨機奇遇
+  bossMechs: [],
+  activeMechHint: '',
+  activeMechHintTimer: 0,
+  coopUltWindow: { ownerSlot: 0, timer: 0 },
+  resonanceTimer: 0,
+  resonanceCount: 0,
+  resonanceBanner: '',
+  coopStats: {
+    p1: { damage: 0, breaks: 0, kills: 0, maxCombo: 0, curCombo: 0 },
+    p2: { damage: 0, breaks: 0, kills: 0, maxCombo: 0, curCombo: 0 }
+  },
+  encounterTriggered: false,
+  encounterWave: 2,
+  captiveCage: null,
+  captiveNpc: null
 };
 
 // ================= v2.1 離屏預繪稀有度光環（純漸層繪製） =================
@@ -174,6 +190,9 @@ function createPlayer(heroId, slot) {
     rage: startRage, maxRage: 100,
     downed: false,
     reviveProg: 0,
+    bleedoutTimer: 0,
+    iceTombTimer: 0,
+    iceTombHp: 0,
     cds: { wep2: 0, wep3: 0, wep4: G.qaBossJump ? 0 : 8.0 },
     state: 'idle', // 'idle' | 'windup' | 'strike' | 'dodge' | 'guard'
     stateTimer: 0,
@@ -316,6 +335,16 @@ function initStage(keepPlayerProgress) {
   G.merchantDone = false;
   G.banners = [];
   G.totems = [];
+  G.bossMechs = [];
+  G.activeMechHint = '';
+  G.activeMechHintTimer = 0;
+  G.coopUltWindow = { ownerSlot: 0, timer: 0 };
+  G.resonanceTimer = 0;
+  G.resonanceBanner = '';
+  G.encounterTriggered = false;
+  G.encounterWave = 2 + Math.floor(Math.random() * 4); // 第 3~6 波隨機觸發 1 次
+  G.captiveCage = null;
+  G.captiveNpc = null;
   G.tauntCd = 0;
   G.bountyActive = false;
   if (!keepPlayerProgress) {
@@ -523,6 +552,9 @@ function spawnBoss() {
     aiCd: 0.85,
     hazardCd: 4.0,
     specialCd: 5.2,
+    sigMech: (typeof BOSS_MECHANICS !== 'undefined' && BOSS_MECHANICS[key]) ? BOSS_MECHANICS[key] : null,
+    sigMechCd: 4.5,
+    sonsTriggered: false,
     phaseInvuln: 0,
     weakTimer: 0,
     hitFlash: 0,
@@ -618,6 +650,11 @@ function spawnWave(idx) {
     spawnMob(st.mobs[0], G.camX + CANVAS_W - 100, 635, 1.15, 'elite', 'frenzy');
     audio.playSfx('sfx_boss_horn');
     showToast('💀 【菁英戰 3/3】魔王禁衛軍三巨頭壓陣！突破即可直逼王座！');
+  }
+
+  // v2.2 長廊隨機奇遇事件（第 3～6 波之間隨機觸發 1 次，不影響原有 8 波進度）
+  if (G.mode === 'campaign' && !G.encounterTriggered && idx === G.encounterWave) {
+    triggerRandomCorridorEncounter();
   }
 }
 
@@ -721,6 +758,274 @@ function spawnBossPhaseSkill(boss) {
     audio.playSfx('sfx_explosion');
     showToast(`💀 ${boss.name} [P3 終焉] 釋放「滅世五向彈幕風暴」！`);
   }
+}
+
+// ================= v2.2 16 大魔王經典團本專屬機制 =================
+function pointToSegDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 0.0001) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function triggerBossSignatureMechanic(boss, forcedType) {
+  if (!boss || boss.dead) return null;
+  const st = currentStageDef();
+  const def = boss.sigMech || (typeof BOSS_MECHANICS !== 'undefined' && BOSS_MECHANICS[boss.key]) || {
+    type: 'defile', name: '暗影裂隙', cd: 11.0, warnDur: 1.4, color: '#a855f7', hint: '遠離擴張中的黑水區域！'
+  };
+  const mType = forcedType || def.type;
+  const p = G.player || { x: G.lockMinX + 360, y: 545 };
+  const warnDur = Math.max(1.3, def.warnDur || 1.4);
+  const color = def.color || '#a855f7';
+  const dmg = Math.max(40, Math.round((boss.atk || 110) * 0.9));
+
+  G.activeMechHint = `⚠️ ${boss.name}・${def.name}：${def.hint}`;
+  G.activeMechHintTimer = Math.max(4.5, warnDur + 3.0);
+  audio.playSfx('sfx_boss_horn');
+  showToast(G.activeMechHint);
+
+  let mechObj = null;
+  if (mType === 'defile') {
+    mechObj = {
+      type: 'defile', name: def.name, state: 'warn',
+      warnTimer: warnDur, maxWarn: warnDur, duration: 9.0,
+      x: Math.max(G.lockMinX + 90, Math.min(G.lockMaxX - 90, p.x)),
+      y: Math.max(LANE_TOP + 25, Math.min(LANE_BOTTOM - 25, p.y)),
+      radius: 66, maxRadius: 230, growRate: 28, tickCd: 0, color, dmg: Math.round(dmg * 0.42)
+    };
+    G.bossMechs.push(mechObj);
+  } else if (mType === 'sons_of_flame') {
+    const coreX = Math.max(G.lockMinX + 260, Math.min(G.lockMaxX - 260, G.lockMinX + CANVAS_W * 0.5));
+    mechObj = {
+      type: 'flame_core', name: def.name, state: 'active',
+      x: coreX, y: 545, timer: 10.0, maxTimer: 10.0, color, bossRef: boss, dmg: Math.round(dmg * 1.45)
+    };
+    G.bossMechs.push(mechObj);
+    const spawnPos = [
+      { x: Math.max(G.lockMinX + 70, coreX - 360), y: LANE_TOP + 55 },
+      { x: Math.min(G.lockMaxX - 70, coreX + 360), y: 545 },
+      { x: Math.max(G.lockMinX + 70, coreX - 320), y: LANE_BOTTOM - 45 }
+    ];
+    spawnPos.forEach((sp, idx) => {
+      const mHp = Math.round(420 + (st ? st.id : 1) * 45);
+      G.enemies.push({
+        kind: 'mech_add', key: (st && st.mobs && st.mobs[0]) || 'wow_side_mob_fel_orc',
+        name: boss.key === 'wow_exp_boss_vashj' ? '孢子核心' : '🔥 烈焰之子',
+        x: sp.x, y: sp.y, z: 0, vz: 0, vx: 0, facing: sp.x < coreX ? 1 : -1,
+        hp: mHp, maxHp: mHp, armor: 0, maxArmor: 0, atk: 20, weakTimer: 0,
+        spd: 72 + idx * 6, range: 60, rangedMob: false,
+        state: 'idle', stateTimer: 0, aiCd: 1, hitFlash: 0, stunTimer: 0, freezeTimer: 0,
+        burnTimer: 0, chillTimer: 0, shockTimer: 0, poisonTimer: 0,
+        scale: 0.78, stridePhase: idx, dead: false, enteredArena: true, spawnAge: 1,
+        coreTargetX: coreX, coreTargetY: 545
+      });
+    });
+  } else if (mType === 'dark_glare') {
+    mechObj = {
+      type: 'dark_glare', name: def.name, state: 'warn',
+      warnTimer: warnDur, maxWarn: warnDur, duration: 3.6,
+      bossRef: boss, x: boss.x, y: boss.y - 70,
+      angle: Math.PI, rotSpeed: 1.45, length: 680, width: 32,
+      tickCd: 0, color, dmg: Math.round(dmg * 0.85)
+    };
+    G.bossMechs.push(mechObj);
+  } else if (mType === 'deep_breath') {
+    const safeX = G.lockMinX + 220 + Math.random() * (CANVAS_W - 440);
+    const safeY = LANE_TOP + 55 + Math.random() * (LANE_BOTTOM - LANE_TOP - 110);
+    mechObj = {
+      type: 'deep_breath', name: def.name, state: 'warn',
+      warnTimer: Math.max(1.5, warnDur), maxWarn: Math.max(1.5, warnDur), duration: 1.2,
+      safeX, safeY, safeR: 94, slope: (Math.random() < 0.5 ? 0.14 : -0.14),
+      hitDone: false, color, dmg: Math.round(dmg * 1.35)
+    };
+    G.bossMechs.push(mechObj);
+  } else if (mType === 'dual_flames') {
+    const c1 = { x: Math.max(G.lockMinX + 120, Math.min(G.lockMaxX - 120, p.x - 120)), y: Math.max(LANE_TOP + 35, Math.min(LANE_BOTTOM - 35, p.y - 40)) };
+    const c2 = { x: Math.max(G.lockMinX + 120, Math.min(G.lockMaxX - 120, p.x + 160)), y: Math.max(LANE_TOP + 35, Math.min(LANE_BOTTOM - 35, p.y + 45)) };
+    mechObj = {
+      type: 'dual_flames', name: def.name, state: 'warn',
+      warnTimer: warnDur, maxWarn: warnDur, duration: 6.5,
+      c1, c2, radius: 92, tickCd: 0, color, dmg: Math.round(dmg * 0.55)
+    };
+    G.bossMechs.push(mechObj);
+  } else if (mType === 'phoenix_egg') {
+    const ex = Math.max(G.lockMinX + 180, Math.min(G.lockMaxX - 180, boss.x - 170));
+    const ey = Math.max(LANE_TOP + 45, Math.min(LANE_BOTTOM - 45, 545));
+    const eHp = Math.round(580 + (st ? st.id : 1) * 60);
+    mechObj = {
+      kind: 'mech_egg', key: 'wow_prop_fel_brazier',
+      name: '🔥 鳳凰涅槃火蛋', x: ex, y: ey, z: 0, vz: 0, vx: 0, facing: -1,
+      hp: eHp, maxHp: eHp, armor: 0, maxArmor: 0, atk: 0, weakTimer: 0,
+      spd: 0, range: 0, rangedMob: false, state: 'idle', stateTimer: 0, aiCd: 99,
+      hitFlash: 0, stunTimer: 0, freezeTimer: 0, burnTimer: 0, chillTimer: 0, shockTimer: 0, poisonTimer: 0,
+      scale: 0.95, stridePhase: 0, dead: false, enteredArena: true, spawnAge: 1,
+      eggTimer: 8.5, maxEggTimer: 8.5, bossRef: boss, mechDmg: Math.round(dmg * 1.25)
+    };
+    G.enemies.push(mechObj);
+  } else if (mType === 'ice_tomb') {
+    mechObj = {
+      type: 'ice_tomb', name: def.name, state: 'warn',
+      warnTimer: warnDur, maxWarn: warnDur,
+      targetX: Math.max(G.lockMinX + 90, Math.min(G.lockMaxX - 90, p.x)),
+      targetY: Math.max(LANE_TOP + 25, Math.min(LANE_BOTTOM - 25, p.y)),
+      radius: 82, color, dmg: Math.round(dmg * 0.6)
+    };
+    G.bossMechs.push(mechObj);
+  } else if (mType === 'iron_star') {
+    const fromRight = Math.random() < 0.5;
+    mechObj = {
+      type: 'iron_star', name: def.name, state: 'warn',
+      warnTimer: warnDur, maxWarn: warnDur,
+      dir: fromRight ? -1 : 1,
+      laneY: Math.max(LANE_TOP + 35, Math.min(LANE_BOTTOM - 35, p.y)),
+      laneH: 78,
+      x: fromRight ? (G.lockMaxX + 70) : (G.lockMinX - 70),
+      vx: fromRight ? -760 : 760,
+      hitPlayers: new Set(),
+      color, dmg: Math.round(dmg * 1.1)
+    };
+    G.bossMechs.push(mechObj);
+  }
+  return mechObj;
+}
+
+// ================= v2.2 雙人合體無雙技（艾澤拉斯共鳴）與 MVP 看板 =================
+function triggerAzerothResonance(p1, p2) {
+  const a = p1 || G.player;
+  const b = p2 || G.player2;
+  if (!a || !b) return false;
+  G.coopUltWindow = { ownerSlot: 0, timer: 0 };
+  G.resonanceTimer = 2.6;
+  G.resonanceCount = (G.resonanceCount || 0) + 1;
+  G.resonanceBanner = `⚡ 艾澤拉斯共鳴：${a.def.name} × ${b.def.name}！⚡`;
+  G.flashAlpha = 0.55;
+  G.flashColor = '#ffe066';
+  G.hitstop = 0.09;
+  a.invuln = Math.max(a.invuln || 0, 1.5);
+  b.invuln = Math.max(b.invuln || 0, 1.5);
+  audio.playSfx('sfx_explosion');
+  audio.playSfx('sfx_multikill');
+  showToast(`⚡ 雙人合體無雙【艾澤拉斯共鳴】發動！全場巨量破甲＋四元素連鎖！`);
+  if (typeof NET !== 'undefined' && NET.role === 'host' && NET.connected) {
+    NET.send({ type: 'resonance', p1Name: a.def.name, p2Name: b.def.name });
+  }
+  for (let k = 0; k < 5; k++) {
+    spawnVfx(k % 2 === 0 ? 'vfx_holy_aura' : 'vfx_fire_explosion', G.camX + 140 + k * 250, 520, 260, 0.55, true);
+  }
+  const elems = ['burn', 'chill', 'shock', 'poison'];
+  G.enemies.forEach((e) => {
+    if (!e || e.dead) return;
+    const baseDmg = Math.round((a.def.atk + b.def.atk) * 3.4 * G.buffs.ultMul);
+    damageEnemy(e, baseDmg, true, true, true, 420, false, elems[Math.floor(Math.random() * elems.length)], a, true);
+    if (!e.dead) {
+      e.burnTimer = Math.max(e.burnTimer || 0, 3.5);
+      e.chillTimer = Math.max(e.chillTimer || 0, 3.5);
+      e.shockTimer = Math.max(e.shockTimer || 0, 3.5);
+      e.poisonTimer = Math.max(e.poisonTimer || 0, 3.5);
+    }
+  });
+  return true;
+}
+
+function computeCoopMvp(stats) {
+  const s = stats || G.coopStats;
+  const p1 = (s && s.p1) || { damage: 0, breaks: 0, kills: 0, maxCombo: 0 };
+  const p2 = (s && s.p2) || { damage: 0, breaks: 0, kills: 0, maxCombo: 0 };
+  const score1 = Math.round(p1.damage + p1.breaks * 450 + p1.kills * 180 + p1.maxCombo * 60);
+  const score2 = Math.round(p2.damage + p2.breaks * 450 + p2.kills * 180 + p2.maxCombo * 60);
+  return { winner: score1 >= score2 ? 'p1' : 'p2', score1, score2, p1, p2 };
+}
+
+function buildCoopMvpHtml(p1Name, p2Name, stats) {
+  const mvp = computeCoopMvp(stats);
+  const cardStyle = (isWin) => `flex:1;min-width:170px;background:${isWin ? 'rgba(245,204,108,0.16)' : 'rgba(255,255,255,0.05)'};border:1.5px solid ${isWin ? '#ffd43b' : 'rgba(255,255,255,0.18)'};border-radius:10px;padding:8px 10px;text-align:left;font-size:12px;line-height:1.65;`;
+  return `
+    <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(200,155,60,0.35);">
+      <div style="font-size:12px;font-weight:900;color:#ffe066;margin-bottom:6px;text-align:center;">🏆 雙人團本貢獻 MVP 看板</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+        <div style="${cardStyle(mvp.winner === 'p1')}">
+          <div style="font-weight:900;color:#ffe066;">P1 ${p1Name} ${mvp.winner === 'p1' ? '👑 MVP 團本之星' : ''}</div>
+          <div>總輸出：<b>${mvp.p1.damage.toLocaleString()}</b></div>
+          <div>破甲：<b>${mvp.p1.breaks}</b>｜擊殺：<b>${mvp.p1.kills}</b>｜最高連擊：<b>${mvp.p1.maxCombo}</b></div>
+        </div>
+        <div style="${cardStyle(mvp.winner === 'p2')}">
+          <div style="font-weight:900;color:#8ce99a;">P2 ${p2Name} ${mvp.winner === 'p2' ? '👑 MVP 團本之星' : ''}</div>
+          <div>總輸出：<b>${mvp.p2.damage.toLocaleString()}</b></div>
+          <div>破甲：<b>${mvp.p2.breaks}</b>｜擊殺：<b>${mvp.p2.kills}</b>｜最高連擊：<b>${mvp.p2.maxCombo}</b></div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ================= v2.2 長廊「隨機奇遇事件」 =================
+function triggerRandomCorridorEncounter(forcedType) {
+  if (G.encounterTriggered && !forcedType) return null;
+  G.encounterTriggered = true;
+  const st = currentStageDef();
+  const kind = forcedType || (Math.random() < 0.5 ? 'treasure_goblin' : 'captive_rescue');
+  if (kind === 'treasure_goblin') {
+    const gx = Math.max(G.lockMinX + 180, Math.min(G.lockMaxX - 180, G.camX + CANVAS_W * 0.55));
+    const gy = 545;
+    const gHp = Math.round(1050 + (st ? st.id : 1) * 160);
+    const gob = {
+      kind: 'enc_goblin',
+      key: (st && st.mobs && st.mobs[0]) || 'wow_side_mob_fel_orc',
+      name: '💰 奇遇盜寶地精',
+      x: gx, y: gy, z: 0, vz: 0, vx: 0, facing: 1,
+      hp: gHp, maxHp: gHp, armor: 0, maxArmor: 0, atk: 0, weakTimer: 0,
+      spd: 235, range: 0, rangedMob: false,
+      state: 'idle', stateTimer: 0, aiCd: 99, hitFlash: 0,
+      stunTimer: 0, freezeTimer: 0, burnTimer: 0, chillTimer: 0, shockTimer: 0, poisonTimer: 0,
+      scale: 0.88, stridePhase: 0, dead: false, enteredArena: true, spawnAge: 1,
+      escapeTimer: 15.0, dir: 1
+    };
+    G.enemies.push(gob);
+    audio.playSfx('sfx_loot_levelup');
+    showToast('💰 【長廊奇遇】盜寶地精現身！15 秒內追殺必掉史詩／傳說裝備寶箱＋強化石！');
+    return { type: 'treasure_goblin', entity: gob };
+  } else {
+    const isLight = Math.random() < 0.5;
+    const cx = Math.max(G.lockMinX + 200, Math.min(G.lockMaxX - 200, G.camX + CANVAS_W * 0.45));
+    const cy = 535;
+    G.captiveCage = {
+      x: cx, y: cy, hp: 220, maxHp: 220, broken: false, hitFlash: 0,
+      faction: isLight ? 'light' : 'horde',
+      heroId: isLight ? 'hero_paladin' : 'hero_thrall',
+      name: isLight ? '聯盟聖殿騎士俘虜' : '部落薩滿俘虜'
+    };
+    audio.playSfx('sfx_boss_horn');
+    showToast(`🔓 【長廊奇遇】發現【${G.captiveCage.name}】！打破牢籠即可獲得 35 秒強援！`);
+    return { type: 'captive_rescue', cage: G.captiveCage };
+  }
+}
+
+function damageCaptiveCage(dmg) {
+  const c = G.captiveCage;
+  if (!c || c.broken) return false;
+  c.hp = Math.max(0, c.hp - Math.max(10, Math.round(dmg || 40)));
+  c.hitFlash = 0.16;
+  audio.playSfx('sfx_shotgun');
+  if (c.hp <= 0) {
+    c.broken = true;
+    const hDef = HEROES.find(h => h.id === c.heroId) || HEROES[0];
+    G.captiveNpc = {
+      def: hDef,
+      name: c.name.replace('俘虜', ''),
+      x: c.x, y: c.y, facing: 1,
+      timer: 35.0, maxTimer: 35.0,
+      atkCd: 0.4, tauntCd: 0.5, stridePhase: 0
+    };
+    spawnVfx('vfx_holy_aura', c.x, c.y - 60, 220, 0.45, true);
+    audio.playSfx('sfx_loot_levelup');
+    spawnFloatText(`🤝 解救成功！強援 35s`, c.x, c.y - 140, '#69db7c', true);
+    showToast(`🤝 成功解救【${G.captiveNpc.name}】！接下來 35 秒自動協戰並嘲諷吸怪！`);
+    return true;
+  }
+  return false;
 }
 
 // ================= 攻擊、元素連鎖、蓄力破甲與處決 =================
@@ -841,6 +1146,20 @@ function triggerHeroAction(p, type) {
   else if (type === 'skill') type = 'wep2';
   else if (type === 'ult') type = 'wep4';
 
+  // v2.2 寒冰墳墓連點掙脫
+  if (p.iceTombTimer > 0 && (type === 'wep1' || type === 'dodge')) {
+    p.iceTombHp = Math.max(0, (p.iceTombHp || 1) - 1);
+    audio.playSfx('sfx_shotgun');
+    if (p.iceTombHp <= 0) {
+      p.iceTombTimer = 0;
+      spawnVfx('vfx_ice_shatter', p.x, p.y - 70, 175, 0.3, true);
+      spawnFloatText('💥 破冰脫困！', p.x, p.y - 165, '#38bdf8', true);
+    } else {
+      spawnFloatText(`❄️ 掙脫冰墓 (${p.iceTombHp})`, p.x, p.y - 155, '#bae6fd', false);
+    }
+    return;
+  }
+
   // 格擋與完美彈反（v1.7 保留）
   if (type === 'guard') {
     if (p.state === 'dodge') return;
@@ -924,9 +1243,24 @@ function triggerHeroAction(p, type) {
     for (let k = 0; k < 3; k++) {
       G.ultStrikes.push({ owner: p, delay: k * 0.16, wave: k });
     }
+    // v2.2 雙人合體無雙技（艾澤拉斯共鳴）
+    if (G.player && G.player2 && !G.player.downed && !G.player2.downed) {
+      const other = (p === G.player) ? G.player2 : G.player;
+      const otherFullRage = (other.rage >= other.maxRage);
+      const winActive = (G.coopUltWindow && G.coopUltWindow.timer > 0 && G.coopUltWindow.ownerSlot !== p.slot);
+      if (winActive || otherFullRage) {
+        if (otherFullRage && !winActive) other.rage = 0;
+        triggerAzerothResonance(G.player, G.player2);
+      } else {
+        G.coopUltWindow = { ownerSlot: p.slot, timer: 3.0 };
+      }
+    }
     G.props.forEach(pr => {
       if (!pr.broken && pr.x >= G.camX && pr.x <= G.camX + CANVAS_W) damageProp(pr, 999);
     });
+    if (G.captiveCage && !G.captiveCage.broken && G.captiveCage.x >= G.camX && G.captiveCage.x <= G.camX + CANVAS_W) {
+      damageCaptiveCage(999);
+    }
     return;
   }
 
@@ -1075,6 +1409,18 @@ function executeHeroStrike(p) {
         if (dx >= -40 && dx <= reach + 40 && dy <= 78) { damageProp(pr, 45); hitAny = true; }
       }
     });
+    if (G.captiveCage && !G.captiveCage.broken) {
+      const dx = (G.captiveCage.x - p.x) * p.facing;
+      const dy = Math.abs(G.captiveCage.y - p.y);
+      if (dx >= -50 && dx <= reach + 55 && dy <= 90) { damageCaptiveCage(isW3 || isW2 ? 95 : 55); hitAny = true; }
+    }
+    const allyP = (p === G.player) ? G.player2 : G.player;
+    if (allyP && !allyP.downed && allyP.iceTombTimer > 0 && Math.hypot(allyP.x - p.x, allyP.y - p.y) <= reach + 65) {
+      allyP.iceTombTimer = 0; allyP.iceTombHp = 0;
+      spawnVfx('vfx_ice_shatter', allyP.x, allyP.y - 70, 185, 0.3, true);
+      spawnFloatText('💥 隊友破冰！', allyP.x, allyP.y - 165, '#38bdf8', true);
+      hitAny = true;
+    }
     if (hitAny && (isFinisher || isW2 || isW3 || isCharged || p.legendary)) G.hitstop = (isW3 || isCharged) ? 0.055 : 0.034;
   }
 
@@ -1127,6 +1473,10 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
       e.state = 'idle';
       e.telegraph = false;
       G.armorBreaks++;
+      if (G.coopStats && p) {
+        const sk = p.slot === 2 ? 'p2' : 'p1';
+        if (G.coopStats[sk]) G.coopStats[sk].breaks++;
+      }
       audio.playSfx('sfx_shield_break');
       spawnVfx('vfx_holy_aura', e.x, e.y - 100, 230, 0.42, true);
       spawnFloatText('💥 破甲虛弱！傷害 +60%', e.x, e.y - 245, '#ffd43b', true);
@@ -1184,6 +1534,10 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
       spawnMob(st.mobs[0], Math.max(G.lockMinX + 70, e.x - 160), LANE_TOP + 65, 0.95, 'mob');
       spawnMob(st.mobs[1 % st.mobs.length], Math.min(G.lockMaxX - 70, e.x + 120), LANE_BOTTOM - 55, 0.95, 'mob');
       spawnBossHazard(e);
+      if (e.key === 'wow_side_boss_ragnaros' && !e.sonsTriggered) {
+        e.sonsTriggered = true;
+        triggerBossSignatureMechanic(e, 'sons_of_flame');
+      }
       G.totems.push({
         x: Math.max(G.lockMinX + 120, Math.min(G.lockMaxX - 120, e.x - 160)),
         y: LANE_TOP + 55 + Math.random() * 140,
@@ -1226,6 +1580,15 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
   e.hitFlash = 0.14;
   G.combo++;
   G.comboTimer = 2.8;
+  if (G.coopStats && p) {
+    const sk = p.slot === 2 ? 'p2' : 'p1';
+    const csObj = G.coopStats[sk];
+    if (csObj) {
+      csObj.damage += dmg;
+      csObj.curCombo = (csObj.curCombo || 0) + 1;
+      if (csObj.curCombo > csObj.maxCombo) csObj.maxCombo = csObj.curCombo;
+    }
+  }
   if (G.combo > G.maxComboRun) G.maxComboRun = G.combo;
   if (G.combo > saveData.bestCombo) saveData.bestCombo = G.combo;
   if (G.combo >= 100) unlockAchievement('ach_100combo', '百斬無雙', 180);
@@ -1272,6 +1635,10 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
   if (e.hp <= 0 && !e.dead) {
     e.dead = true;
     G.kills++;
+    if (G.coopStats && p) {
+      const sk = p.slot === 2 ? 'p2' : 'p1';
+      if (G.coopStats[sk]) G.coopStats[sk].kills++;
+    }
     G.multiKill++;
     G.multiKillTimer = 2.4;
     if (G.multiKill === 3) spawnFloatText('🔥 TRIPLE KILL!', p.x, p.y - 190, '#ffd43b', true);
@@ -1292,16 +1659,16 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
     }
 
     const rankMul = getComboRankInfo(G.combo).honorMul * getDiff().honorMul * getCoopScale().honorMul * (G.activeAffix ? 1.35 : 1);
-    const baseH = e.kind === 'boss' ? 180 : (e.kind === 'goblin' ? 220 : (e.kind === 'bounty' ? 160 : (e.kind === 'elite' ? 65 : 15)));
+    const baseH = e.kind === 'boss' ? 180 : (e.kind === 'goblin' || e.kind === 'enc_goblin' ? 220 : (e.kind === 'bounty' ? 160 : (e.kind === 'elite' ? 65 : 15)));
     G.earnedHonor += Math.round(baseH * rankMul);
-    const baseGold = e.kind === 'boss' ? 240 : (e.kind === 'goblin' ? 260 : (e.kind === 'bounty' ? 180 : (e.kind === 'elite' ? 65 : 15)));
+    const baseGold = e.kind === 'boss' ? 240 : (e.kind === 'goblin' || e.kind === 'enc_goblin' ? 260 : (e.kind === 'bounty' ? 180 : (e.kind === 'elite' ? 65 : 15)));
     G.gold += Math.round(baseGold * rankMul);
     spawnVfx(e.kind === 'boss' ? 'vfx_fire_explosion' : 'vfx_crit_slash', e.x, e.y - 80, e.kind === 'boss' ? 280 : 150, 0.38, true);
     audio.playSfx(e.kind === 'boss' ? 'sfx_explosion' : 'sfx_loot_levelup');
 
     addHeroMasteryXp(p.def.id, e.kind === 'boss' ? 95 : (e.kind === 'elite' || e.kind === 'bounty' ? 28 : 5));
     // v2.1 英雄 RPG 經驗值與升級
-    const expGain = e.kind === 'boss' ? 160 : (e.kind === 'bounty' ? 85 : (e.kind === 'elite' ? 50 : (e.kind === 'goblin' ? 75 : 18)));
+    const expGain = e.kind === 'boss' ? 160 : (e.kind === 'bounty' ? 85 : (e.kind === 'elite' ? 50 : (e.kind === 'goblin' || e.kind === 'enc_goblin' ? 75 : 18)));
     const lvRes = grantHeroRpgExp(p.def.id, expGain);
     if (lvRes.leveledUp) {
       p.rpgInfo = getHeroRpgInfo(p.def.id);
@@ -1318,7 +1685,32 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
       G.banners.push({ x: e.x, y: e.y, timer: 10.5 });
       showToast('🚩 戰場插下金色戰旗！站入光環享攻速+25%與回血！');
     }
-    if (e.kind === 'goblin') {
+    if (e.kind === 'enc_goblin') {
+      spawnGearDrop(e.x, e.y, 'quest_chest');
+      saveData.enhanceStones = (saveData.enhanceStones || 0) + 18;
+      persistSave();
+      spawnFloatText('💎 強化石 +18!', e.x, e.y - 165, '#60a5fa', true);
+      showToast('🏆 成功攔截【奇遇盜寶地精】！必掉史詩／傳說裝備光柱＋強化石 +18＋大量軍功！');
+    } else if (e.kind === 'mech_egg') {
+      if (e.bossRef && !e.bossRef.dead) {
+        e.bossRef.stunTimer = Math.max(e.bossRef.stunTimer || 0, 2.0);
+        spawnFloatText('💥 鳳凰火蛋擊破！魔王暈眩！', e.bossRef.x, e.bossRef.y - 220, '#ffe066', true);
+      }
+      showToast('💥 成功擊破【鳳凰涅槃火蛋】，阻止魔王重生並暈眩 2 秒！');
+    } else if (e.kind === 'mech_add') {
+      const remAdds = G.enemies.filter(other => other !== e && !other.dead && other.kind === 'mech_add');
+      if (remAdds.length === 0) {
+        const coreIdx = G.bossMechs.findIndex(m => m.type === 'flame_core');
+        if (coreIdx >= 0) {
+          const core = G.bossMechs.splice(coreIdx, 1)[0];
+          if (core.bossRef && !core.bossRef.dead) {
+            core.bossRef.stunTimer = Math.max(core.bossRef.stunTimer || 0, 2.0);
+            spawnFloatText('💥 烈焰之子全滅！核心解除！', core.bossRef.x, core.bossRef.y - 220, '#69db7c', true);
+          }
+        }
+        showToast('🛡️ 全數擊殺烈焰之子，成功解除核心爆炸危機！');
+      }
+    } else if (e.kind === 'goblin') {
       spawnDrop(e.x, e.y, true, true);
       spawnGearDrop(e.x + 28, e.y, 'goblin');
       unlockAchievement('ach_goblin', '藏寶獵人', 150);
@@ -1330,6 +1722,9 @@ function damageEnemy(e, dmg, isCrit, knockLaunch, canInterrupt, armorDmg, isAir,
     } else if (e.kind === 'boss') {
       spawnGearDrop(e.x - 30, e.y, 'boss');
       spawnGearDrop(e.x + 30, e.y, 'boss');
+      G.bossMechs = [];
+      G.activeMechHint = '';
+      G.activeMechHintTimer = 0;
       G.hitstop = 0.09;
       G.slowMoTimer = 0.75;
       G.bossClearTimer = 0.75;
@@ -1516,7 +1911,8 @@ function damagePlayer(rawDmg, attacker, targetPlayer) {
     if (G.player2) {
       p.downed = true;
       p.reviveProg = 0;
-      showToast(`⚠️ ${p.def.name} 倒地！隊友靠近 1.8 秒即可拉起復活！`);
+      p.bleedoutTimer = 15.0;
+      showToast(`⚠️ ${p.def.name} 瀕死倒地（15 秒）！隊友靠近停留 2.5 秒即可拉起復活！`);
       if (G.player.downed && G.player2.downed) finishRun(false);
     } else {
       finishRun(false);
@@ -1596,6 +1992,7 @@ function finishRun(victory) {
   const stats = document.getElementById('resultStats');
   if (title) title.textContent = victory ? '🏆 艾澤拉斯傳奇稱霸！全團本制霸！' : '💀 英雄倒下了！';
   if (stats) {
+    const mvpHtml = G.player2 ? buildCoopMvpHtml(G.player.def.name, G.player2.def.name, G.coopStats) : '';
     stats.innerHTML = `
       主戰：<b>${G.player.def.name}</b> ＋ 援護：<b>${G.player.partnerDef.name}</b>（${G.player.synergy.name}）<br>
       抵達：<b>${currentStageDef().name}</b>（${getDiff().name}）<br>
@@ -1603,6 +2000,7 @@ function finishRun(victory) {
       擊殺：<b>${G.kills}</b>｜破甲：<b>${G.armorBreaks}</b>｜完美彈反／閃避：<b>${G.perfectCount}</b><br>
       最高連擊：<b>${G.maxComboRun} HIT (${getComboRankInfo(G.maxComboRun).rank})</b>｜團本評級：<b style="color:#ffd43b;">${clearGrade} 級${victory ? ` (+${gradeBonus} 軍功)` : ''}</b><br>
       承傷總計：<b>${G.damageTakenRun.toLocaleString()}</b>｜目前軍功：<b>${saveData.honor}</b>
+      ${mvpHtml}
     `;
   }
   if (typeof clearRunCheckpoint === 'function') clearRunCheckpoint();
@@ -1657,6 +2055,11 @@ function updateHeroUnit(p, ix, iy, dt, isBossP3) {
     p.cds.wep4 = Math.max(0, p.cds.wep4 - dt * cdMul);
   }
   if (p.downed) return;
+  if (p.iceTombTimer > 0) {
+    p.iceTombTimer = Math.max(0, p.iceTombTimer - dt);
+    if (p.iceTombTimer <= 0) p.iceTombHp = 0;
+    return;
+  }
   if (p.charging) p.chargeTime += dt;
   if (p.hurtRecoverTimer > 0) p.hurtRecoverTimer -= dt;
   if (p.guardWindow > 0) p.guardWindow -= dt;
@@ -1934,6 +2337,16 @@ function update(dt) {
   }
   updateHeroUnit(G.player, ix, iy, dt, isBossP3);
 
+  if (G.coopUltWindow && G.coopUltWindow.timer > 0) {
+    G.coopUltWindow.timer = Math.max(0, G.coopUltWindow.timer - dt);
+    if (G.coopUltWindow.timer <= 0) G.coopUltWindow.ownerSlot = 0;
+  }
+  if (G.resonanceTimer > 0) G.resonanceTimer = Math.max(0, G.resonanceTimer - dt);
+  if (G.activeMechHintTimer > 0) {
+    G.activeMechHintTimer = Math.max(0, G.activeMechHintTimer - dt);
+    if (G.activeMechHintTimer <= 0) G.activeMechHint = '';
+  }
+
   if (G.player2) {
     let ix2 = 0, iy2 = 0;
     if (NET.role === 'host' && NET.connected) {
@@ -1944,21 +2357,74 @@ function update(dt) {
     }
     updateHeroUnit(G.player2, ix2, iy2, dt, isBossP3);
 
-    // 雙人倒地拉起復活機制（1.8 秒）
+    // v2.2 雙人瀕死倒地（15 秒失血）＋靠近 2.5 秒圓形戰復讀條（回復 45% HP）
     [[G.player, G.player2], [G.player2, G.player]].forEach(([downedP, rescuer]) => {
-      if (downedP.downed && !rescuer.downed && Math.hypot(downedP.x - rescuer.x, downedP.y - rescuer.y) < 88) {
+      if (!downedP.downed) return;
+      const rescuing = !rescuer.downed && Math.hypot(downedP.x - rescuer.x, downedP.y - rescuer.y) < 95;
+      if (rescuing) {
         downedP.reviveProg += dt;
-        if (downedP.reviveProg >= 1.8) {
+        if (downedP.reviveProg >= 2.5) {
           downedP.downed = false;
           downedP.reviveProg = 0;
+          downedP.bleedoutTimer = 0;
           downedP.hp = Math.round(downedP.maxHp * 0.45);
-          downedP.invuln = 2.0;
+          downedP.invuln = 2.2;
           spawnVfx('vfx_holy_aura', downedP.x, downedP.y - 80, 220, 0.45, true);
           audio.playSfx('sfx_loot_levelup');
-          showToast(`💚 ${rescuer.def.name} 成功拉起復活 ${downedP.def.name}！`);
+          showToast(`💚 ${rescuer.def.name} 戰復成功！${downedP.def.name} 回復 45% 生命！`);
+        }
+      } else {
+        downedP.bleedoutTimer = Math.max(0, (downedP.bleedoutTimer || 0) - dt);
+        if (downedP.bleedoutTimer <= 0 && G.state === 'playing') {
+          showToast(`💀 ${downedP.def.name} 瀕死失血過多，小隊團滅！`);
+          finishRun(false);
         }
       }
     });
+  }
+
+  // v2.2 解救陣營俘虜 NPC（35 秒跟隨自動攻擊並嘲諷吸怪）
+  if (G.captiveCage && G.captiveCage.hitFlash > 0) G.captiveCage.hitFlash = Math.max(0, G.captiveCage.hitFlash - dt);
+  if (G.captiveNpc) {
+    const npc = G.captiveNpc;
+    npc.timer -= dt;
+    npc.atkCd -= dt;
+    npc.tauntCd -= dt;
+    let nearest = null, bestD = 9999;
+    G.enemies.forEach(e => {
+      if (e.dead || e.hp <= 0) return;
+      const d = Math.hypot(e.x - npc.x, e.y - npc.y);
+      if (d < bestD) { bestD = d; nearest = e; }
+    });
+    const tx = nearest ? nearest.x : (G.player.x - 85);
+    const ty = nearest ? nearest.y : (G.player.y + 30);
+    const ddx = tx - npc.x, ddy = ty - npc.y;
+    const dist = Math.hypot(ddx, ddy) || 1;
+    npc.facing = ddx >= 0 ? 1 : -1;
+    if (dist > (nearest ? 95 : 55)) {
+      npc.x += (ddx / dist) * 265 * dt;
+      npc.y += (ddy / dist) * 185 * dt;
+      npc.stridePhase += dt * 11;
+    }
+    if (nearest && dist <= 135 && npc.atkCd <= 0) {
+      npc.atkCd = 0.72;
+      const ndmg = Math.round((G.player.def.atk * 0.9) * (1 + (currentStageDef().id || 1) * 0.08));
+      damageEnemy(nearest, ndmg, false, false, false, 45, false, npc.def.elem, G.player, false);
+      spawnVfx('vfx_crit_slash', nearest.x, nearest.y - 70, 120, 0.2, true);
+    }
+    if (npc.tauntCd <= 0) {
+      npc.tauntCd = 3.5;
+      G.enemies.forEach(e => {
+        if (!e.dead && e.kind !== 'boss' && e.kind !== 'enc_goblin' && Math.hypot(e.x - npc.x, e.y - npc.y) < 320) {
+          e.tauntTarget = npc;
+          e.tauntTimer = 2.6;
+        }
+      });
+    }
+    if (npc.timer <= 0) {
+      showToast(`👋 【${npc.name}】完成支援，榮耀退場！`);
+      G.captiveNpc = null;
+    }
   }
 
   const livingPlayers = [G.player, G.player2].filter(u => u && !u.downed);
@@ -2023,6 +2489,141 @@ function update(dt) {
       audio.playSfx('sfx_explosion');
       livingPlayers.forEach(lp => { if (Math.hypot(lp.x - hz.x, lp.y - hz.y) < hz.radius + 25) damagePlayer(hz.dmg, null, lp); });
       G.hazards.splice(i, 1);
+    }
+  }
+
+  // v2.2 魔王專屬機制更新迴圈
+  for (let mi = G.bossMechs.length - 1; mi >= 0; mi--) {
+    const m = G.bossMechs[mi];
+    if (m.type === 'defile') {
+      if (m.state === 'warn') {
+        m.warnTimer -= worldDt;
+        if (m.warnTimer <= 0) m.state = 'active';
+      } else {
+        m.duration -= worldDt;
+        m.tickCd -= worldDt;
+        const someoneInside = livingPlayers.some(lp => Math.hypot(lp.x - m.x, lp.y - m.y) < m.radius);
+        if (someoneInside) m.radius = Math.min(m.maxRadius, m.radius + m.growRate * worldDt);
+        if (m.tickCd <= 0 && someoneInside) {
+          m.tickCd = 0.45;
+          livingPlayers.forEach(lp => {
+            if (Math.hypot(lp.x - m.x, lp.y - m.y) < m.radius) damagePlayer(m.dmg, null, lp);
+          });
+        }
+        if (m.duration <= 0) G.bossMechs.splice(mi, 1);
+      }
+    } else if (m.type === 'flame_core') {
+      m.timer -= worldDt;
+      if (m.timer <= 0) {
+        const aliveAdds = G.enemies.filter(e => !e.dead && e.kind === 'mech_add');
+        if (aliveAdds.length > 0) {
+          spawnVfx('vfx_fire_explosion', m.x, m.y - 40, 340, 0.55, true);
+          audio.playSfx('sfx_explosion');
+          livingPlayers.forEach(lp => damagePlayer(m.dmg, null, lp));
+          showToast('🔥 烈焰之子引爆熔岩核心！全場火焰衝擊！');
+          G.enemies = G.enemies.filter(e => e.kind !== 'mech_add');
+        }
+        G.bossMechs.splice(mi, 1);
+      }
+    } else if (m.type === 'dark_glare') {
+      if (m.bossRef && !m.bossRef.dead) { m.x = m.bossRef.x; m.y = m.bossRef.y - 70; }
+      if (m.state === 'warn') {
+        m.warnTimer -= worldDt;
+        if (m.warnTimer <= 0) m.state = 'active';
+      } else {
+        m.duration -= worldDt;
+        m.angle += m.rotSpeed * worldDt;
+        m.tickCd -= worldDt;
+        const ex = m.x + Math.cos(m.angle) * m.length;
+        const ey = m.y + Math.sin(m.angle) * (m.length * 0.42);
+        livingPlayers.forEach(lp => {
+          const dist = pointToSegDist(lp.x, lp.y - 40, m.x, m.y, ex, ey);
+          if (dist < m.width + 18) {
+            if (lp.invuln > 0 || lp.state === 'dodge') {
+              if (!m._dodged) {
+                m._dodged = true;
+                lp.rage = Math.min(lp.maxRage, lp.rage + 12);
+                spawnFloatText('⚡ 閃避穿過雷射！', lp.x, lp.y - 165, '#69db7c', true);
+              }
+            } else if (m.tickCd <= 0) {
+              m.tickCd = 0.4;
+              damagePlayer(m.dmg, m.bossRef || null, lp);
+            }
+          }
+        });
+        if (m.duration <= 0) G.bossMechs.splice(mi, 1);
+      }
+    } else if (m.type === 'deep_breath') {
+      if (m.state === 'warn') {
+        m.warnTimer -= worldDt;
+        if (m.warnTimer <= 0) {
+          m.state = 'active';
+          audio.playSfx('sfx_explosion');
+          if (!m.hitDone) {
+            m.hitDone = true;
+            livingPlayers.forEach(lp => {
+              const inSafe = Math.hypot(lp.x - m.safeX, lp.y - m.safeY) <= m.safeR;
+              if (inSafe) spawnFloatText('🛡️ 安全區規避！', lp.x, lp.y - 165, '#4ade80', true);
+              else damagePlayer(m.dmg, null, lp);
+            });
+          }
+        }
+      } else {
+        m.duration -= worldDt;
+        if (m.duration <= 0) G.bossMechs.splice(mi, 1);
+      }
+    } else if (m.type === 'dual_flames') {
+      if (m.state === 'warn') {
+        m.warnTimer -= worldDt;
+        if (m.warnTimer <= 0) m.state = 'active';
+      } else {
+        m.duration -= worldDt;
+        m.tickCd -= worldDt;
+        if (m.tickCd <= 0) {
+          m.tickCd = 0.5;
+          livingPlayers.forEach(lp => {
+            const in1 = Math.hypot(lp.x - m.c1.x, lp.y - m.c1.y) < m.radius;
+            const in2 = Math.hypot(lp.x - m.c2.x, lp.y - m.c2.y) < m.radius;
+            const onLine = pointToSegDist(lp.x, lp.y, m.c1.x, m.c1.y, m.c2.x, m.c2.y) < 28;
+            if (in1 || in2 || onLine) damagePlayer(m.dmg, null, lp);
+          });
+        }
+        if (m.duration <= 0) G.bossMechs.splice(mi, 1);
+      }
+    } else if (m.type === 'ice_tomb') {
+      m.warnTimer -= worldDt;
+      if (m.warnTimer <= 0) {
+        spawnVfx('vfx_ice_shatter', m.targetX, m.targetY - 40, 210, 0.4, true);
+        livingPlayers.forEach(lp => {
+          if (Math.hypot(lp.x - m.targetX, lp.y - m.targetY) < m.radius && lp.invuln <= 0 && lp.state !== 'dodge') {
+            lp.iceTombTimer = 4.0;
+            lp.iceTombHp = 3;
+            damagePlayer(m.dmg, null, lp);
+            spawnFloatText('🧊 寒冰墳墓！連點掙脫！', lp.x, lp.y - 175, '#38bdf8', true);
+          }
+        });
+        G.bossMechs.splice(mi, 1);
+      }
+    } else if (m.type === 'iron_star') {
+      if (m.state === 'warn') {
+        m.warnTimer -= worldDt;
+        if (m.warnTimer <= 0) { m.state = 'active'; audio.playSfx('sfx_shield_charge'); }
+      } else {
+        m.x += m.vx * worldDt;
+        livingPlayers.forEach(lp => {
+          if (!m.hitPlayers.has(lp.slot) && Math.abs(lp.x - m.x) < 58 && Math.abs(lp.y - m.laneY) < m.laneH * 0.55) {
+            m.hitPlayers.add(lp.slot);
+            damagePlayer(m.dmg, null, lp);
+            spawnFloatText('💥 鋼鐵之星撞擊！', lp.x, lp.y - 165, '#f43f5e', true);
+          }
+        });
+        G.enemies.forEach(e => {
+          if (!e.dead && e.kind === 'mob' && Math.abs(e.x - m.x) < 55 && Math.abs(e.y - m.laneY) < m.laneH * 0.55) {
+            damageEnemy(e, Math.round(e.maxHp * 0.4), false, true, false, 60);
+          }
+        });
+        if (m.x < G.lockMinX - 180 || m.x > G.lockMaxX + 180) G.bossMechs.splice(mi, 1);
+      }
     }
   }
 
@@ -2153,8 +2754,60 @@ function update(dt) {
       }
       continue;
     }
+    // v2.2 奇遇盜寶地精（場內折返逃竄 15 秒，不卡波次）
+    if (e.kind === 'enc_goblin') {
+      e.escapeTimer -= worldDt;
+      e.x += (e.dir || 1) * e.spd * worldDt;
+      e.stridePhase += worldDt * 15;
+      if (e.x > G.lockMaxX - 75) { e.dir = -1; e.facing = -1; }
+      if (e.x < G.lockMinX + 75) { e.dir = 1; e.facing = 1; }
+      if (e.escapeTimer <= 0) {
+        G.enemies.splice(i, 1);
+        showToast('💨 盜寶地精打開傳送門逃脫了！');
+      }
+      continue;
+    }
+    // v2.2 鳳凰涅槃火蛋（限時未打爆則全場爆炸並替魔王回血 6%）
+    if (e.kind === 'mech_egg') {
+      e.eggTimer -= worldDt;
+      if (e.eggTimer <= 0) {
+        spawnVfx('vfx_fire_explosion', e.x, e.y - 50, 320, 0.5, true);
+        audio.playSfx('sfx_explosion');
+        livingPlayers.forEach(lp => damagePlayer(e.mechDmg || 110, e.bossRef || null, lp));
+        if (e.bossRef && !e.bossRef.dead) {
+          e.bossRef.hp = Math.min(e.bossRef.maxHp, e.bossRef.hp + Math.round(e.bossRef.maxHp * 0.06));
+          spawnFloatText('🔥 鳳凰涅槃！魔王回血 6%', e.bossRef.x, e.bossRef.y - 220, '#fb923c', true);
+        }
+        G.enemies.splice(i, 1);
+      }
+      continue;
+    }
+    // v2.2 烈焰之子／孢子核心朝中央核心移動
+    if (e.kind === 'mech_add') {
+      const cdx = (e.coreTargetX || (G.lockMinX + CANVAS_W * 0.5)) - e.x;
+      const cdy = (e.coreTargetY || 545) - e.y;
+      const cdist = Math.hypot(cdx, cdy) || 1;
+      e.facing = cdx >= 0 ? 1 : -1;
+      e.x += (cdx / cdist) * e.spd * worldDt;
+      e.y += (cdy / cdist) * e.spd * 0.7 * worldDt;
+      e.stridePhase += worldDt * 10;
+      if (cdist < 44) {
+        const coreIdx = G.bossMechs.findIndex(m => m.type === 'flame_core');
+        const cDmg = coreIdx >= 0 ? G.bossMechs[coreIdx].dmg : 120;
+        if (coreIdx >= 0) G.bossMechs.splice(coreIdx, 1);
+        spawnVfx('vfx_fire_explosion', e.x, e.y - 40, 340, 0.55, true);
+        audio.playSfx('sfx_explosion');
+        livingPlayers.forEach(lp => damagePlayer(cDmg, null, lp));
+        showToast('🔥 烈焰之子觸及核心，引發全場火焰衝擊波！');
+        G.enemies.splice(i, 1);
+      }
+      continue;
+    }
 
-    const targetP = (livingPlayers.length === 2 && Math.hypot(G.player2.x - e.x, G.player2.y - e.y) < Math.hypot(G.player.x - e.x, G.player.y - e.y)) ? G.player2 : (livingPlayers[0] || G.player);
+    if (e.tauntTimer > 0) { e.tauntTimer -= worldDt; if (e.tauntTimer <= 0) e.tauntTarget = null; }
+    const targetP = (e.tauntTarget && G.captiveNpc)
+      ? e.tauntTarget
+      : ((livingPlayers.length === 2 && Math.hypot(G.player2.x - e.x, G.player2.y - e.y) < Math.hypot(G.player.x - e.x, G.player.y - e.y)) ? G.player2 : (livingPlayers[0] || G.player));
     const dx = targetP.x - e.x, dy = targetP.y - e.y;
     e.facing = dx >= 0 ? 1 : -1;
     const spdMod = (e.chillTimer > 0 ? 0.6 : 1.0) * (e.aura === 'frenzy' ? 1.18 : 1.0) * (e._terrainSlow || 1.0);
@@ -2163,6 +2816,13 @@ function update(dt) {
       if (e.phaseInvuln > 0) e.phaseInvuln -= dt;
       e.hazardCd -= worldDt;
       e.specialCd -= worldDt;
+      if (typeof e.sigMechCd === 'number') {
+        e.sigMechCd -= worldDt;
+        if (e.sigMechCd <= 0 && e.sigMech) {
+          e.sigMechCd = e.sigMech.cd || 11.0;
+          triggerBossSignatureMechanic(e);
+        }
+      }
       const ph = e.phase || 1;
       if (e.hazardCd <= 0) {
         e.hazardCd = ph >= 3 ? 4.0 : (ph === 2 ? 5.0 : 6.6);
@@ -2506,6 +3166,151 @@ function draw3DObstacle(obs, camX) {
   ctx.restore();
 }
 
+// ================= v2.2 繪製 16 大魔王專屬機制（純漸層／基本路徑） =================
+function drawBossMechanics(camX) {
+  if (!ctx || !Array.isArray(G.bossMechs) || G.bossMechs.length === 0) return;
+  G.bossMechs.forEach((m) => {
+    ctx.save();
+    if (m.type === 'defile') {
+      const sx = m.x - camX;
+      if (m.state === 'warn') {
+        ctx.strokeStyle = m.color || '#a855f7';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(sx, m.y, m.radius, m.radius * 0.42, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(168,85,247,0.22)';
+        ctx.fill();
+        ctx.fillStyle = '#f3e8ff';
+        ctx.font = '900 13px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`⚠️ ${m.name} ${m.warnTimer.toFixed(1)}s`, sx, m.y - m.radius * 0.42 - 8);
+      } else {
+        const grad = ctx.createRadialGradient(sx, m.y, 10, sx, m.y, m.radius);
+        grad.addColorStop(0, 'rgba(15,5,28,0.88)');
+        grad.addColorStop(0.65, 'rgba(88,28,135,0.68)');
+        grad.addColorStop(1, 'rgba(168,85,247,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.ellipse(sx, m.y, m.radius, m.radius * 0.42, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#c084fc';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(sx, m.y, m.radius * 0.92, m.radius * 0.39, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (m.type === 'flame_core') {
+      const sx = m.x - camX;
+      const grad = ctx.createRadialGradient(sx, m.y, 6, sx, m.y, 58);
+      grad.addColorStop(0, 'rgba(255,237,213,0.9)');
+      grad.addColorStop(0.5, 'rgba(249,115,22,0.7)');
+      grad.addColorStop(1, 'rgba(249,115,22,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(sx, m.y, 58, 28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '900 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(`🔥 熔岩核心 ${m.timer.toFixed(1)}s`, sx, m.y - 36);
+    } else if (m.type === 'dark_glare') {
+      const sx = m.x - camX;
+      const ex = sx + Math.cos(m.angle) * m.length;
+      const ey = m.y + Math.sin(m.angle) * (m.length * 0.42);
+      if (m.state === 'warn') {
+        ctx.strokeStyle = 'rgba(239,68,68,0.68)';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([12, 8]);
+        ctx.beginPath();
+        ctx.moveTo(sx, m.y);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        ctx.strokeStyle = m.color || '#ef4444';
+        ctx.lineWidth = m.width || 28;
+        ctx.globalAlpha = 0.55;
+        ctx.beginPath();
+        ctx.moveTo(sx, m.y);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.strokeStyle = '#fff3bf';
+        ctx.lineWidth = 8;
+        ctx.globalAlpha = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(sx, m.y);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      }
+    } else if (m.type === 'deep_breath') {
+      ctx.fillStyle = m.state === 'warn' ? 'rgba(239,68,68,0.20)' : 'rgba(249,115,22,0.52)';
+      ctx.fillRect(0, LANE_TOP - 20, CANVAS_W, LANE_BOTTOM - LANE_TOP + 40);
+      const sx = m.safeX - camX;
+      ctx.fillStyle = 'rgba(34,197,94,0.34)';
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(sx, m.safeY, m.safeR, m.safeR * 0.52, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '900 15px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#bbf7d0';
+      ctx.fillText(m.state === 'warn' ? `🟢 安全區 ${m.warnTimer.toFixed(1)}s` : '🟢 安全區', sx, m.safeY - 4);
+    } else if (m.type === 'dual_flames') {
+      const x1 = m.c1.x - camX, y1 = m.c1.y;
+      const x2 = m.c2.x - camX, y2 = m.c2.y;
+      const active = (m.state === 'active');
+      ctx.strokeStyle = active ? '#4ade80' : 'rgba(74,222,128,0.55)';
+      ctx.lineWidth = active ? 18 : 4;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      [{ x: x1, y: y1 }, { x: x2, y: y2 }].forEach((c) => {
+        ctx.fillStyle = active ? 'rgba(34,197,94,0.42)' : 'rgba(34,197,94,0.18)';
+        ctx.strokeStyle = '#4ade80';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, m.radius, m.radius * 0.42, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (m.type === 'ice_tomb') {
+      const sx = m.targetX - camX;
+      ctx.fillStyle = 'rgba(56,189,248,0.28)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(sx, m.targetY, m.radius, m.radius * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '900 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillText(`🧊 寒冰墳墓 ${m.warnTimer.toFixed(1)}s`, sx, m.targetY - 38);
+    } else if (m.type === 'iron_star') {
+      ctx.fillStyle = m.state === 'warn' ? 'rgba(244,63,94,0.25)' : 'rgba(244,63,94,0.14)';
+      ctx.fillRect(0, m.laneY - m.laneH * 0.5, CANVAS_W, m.laneH);
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(0, m.laneY - m.laneH * 0.5, CANVAS_W, m.laneH);
+      if (m.state === 'active') {
+        const sx = m.x - camX;
+        ctx.fillStyle = '#4b5563';
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(sx, m.laneY - 34, 42, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  });
+}
+
 function render() {
   if (!ctx) return;
   ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
@@ -2619,9 +3424,14 @@ function render() {
     }
   });
 
+  // v2.2 魔王專屬機制（黑水、安全區、雙火圈、鋼鐵之星、雷射掃射）
+  drawBossMechanics(G.camX);
+
   const drawList = [];
   G.obstacles.forEach(obs => { if (obs.solid && obs.x >= G.camX - 180 && obs.x <= G.camX + CANVAS_W + 180) drawList.push({ y: obs.y, type: 'obs', obj: obs }); });
   G.props.forEach(pr => { if (!pr.broken && pr.x >= G.camX - 160 && pr.x <= G.camX + CANVAS_W + 160) drawList.push({ y: pr.y, type: 'prop', obj: pr }); });
+  if (G.captiveCage && !G.captiveCage.broken) drawList.push({ y: G.captiveCage.y, type: 'cage', obj: G.captiveCage });
+  if (G.captiveNpc) drawList.push({ y: G.captiveNpc.y, type: 'npc', obj: G.captiveNpc });
   G.drops.forEach(d => drawList.push({ y: d.y, type: 'drop', obj: d }));
   G.enemies.forEach(e => drawList.push({ y: e.y, type: 'enemy', obj: e }));
   if (G.allyUnit) drawList.push({ y: G.allyUnit.y, type: 'ally', obj: G.allyUnit });
@@ -2632,6 +3442,31 @@ function render() {
   for (const item of drawList) {
     if (item.type === 'obs') {
       draw3DObstacle(item.obj, G.camX);
+    } else if (item.type === 'cage') {
+      const cg = item.obj;
+      const sx = cg.x - G.camX;
+      ctx.save();
+      ctx.fillStyle = cg.hitFlash > 0 ? 'rgba(255,235,170,0.45)' : 'rgba(15,23,42,0.72)';
+      ctx.fillRect(sx - 44, cg.y - 108, 88, 108);
+      ctx.strokeStyle = cg.faction === 'light' ? '#fde047' : '#fb7185';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(sx - 44, cg.y - 108, 88, 108);
+      for (let bx = -24; bx <= 24; bx += 24) {
+        ctx.beginPath(); ctx.moveTo(sx + bx, cg.y - 108); ctx.lineTo(sx + bx, cg.y); ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillRect(sx - 46, cg.y - 122, 92, 9);
+      ctx.fillStyle = '#4ade80'; ctx.fillRect(sx - 45, cg.y - 121, 90 * Math.max(0, cg.hp / cg.maxHp), 7);
+      ctx.font = '900 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#bbf7d0';
+      ctx.fillText(`🔓 ${cg.name}`, sx, cg.y - 130);
+      ctx.restore();
+    } else if (item.type === 'npc') {
+      const npc = item.obj;
+      const sx = npc.x - G.camX;
+      drawSpriteAnchored(getImg(`${npc.def.id}_idle`), sx, npc.y, Math.abs(Math.sin(npc.stridePhase)) * 4, 210, npc.facing === -1, 0, 0.95);
+      ctx.save();
+      ctx.font = '900 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#69db7c';
+      ctx.fillText(`🛡️ ${npc.name} (${Math.ceil(npc.timer)}s)`, sx, npc.y - 196);
+      ctx.restore();
     } else if (item.type === 'prop') {
       const pr = item.obj;
       if (pr.isChest) {
@@ -2764,11 +3599,41 @@ function render() {
         ctx.restore();
       }
       drawSpriteAnchored(img, sx, p.y, p.z + bob, 238, p.facing === -1, p.hitFlash, alpha);
+      if (p.iceTombTimer > 0) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(56,189,248,0.38)';
+        ctx.strokeStyle = '#bae6fd';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(sx, p.y - 195);
+        ctx.lineTo(sx + 48, p.y - 95);
+        ctx.lineTo(sx + 34, p.y);
+        ctx.lineTo(sx - 34, p.y);
+        ctx.lineTo(sx - 48, p.y - 95);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '900 13px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#e0f2fe';
+        ctx.fillText(`🧊 連點掙脫 (${p.iceTombHp})`, sx, p.y - 208);
+        ctx.restore();
+      }
       if (G.player2) {
         ctx.save();
-        ctx.font = '900 13px sans-serif'; ctx.textAlign = 'center';
-        ctx.fillStyle = p.slot === 2 ? '#8ce99a' : '#ffe066';
-        ctx.fillText(p.downed ? `💚 救援 ${Math.round((p.reviveProg / 1.8) * 100)}%` : (p.slot === 2 ? 'P2 隊友' : 'P1'), sx, p.y - 218);
+        if (p.downed) {
+          const pct = Math.max(0, Math.min(1, (p.reviveProg || 0) / 2.5));
+          const cy = p.y - 228;
+          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+          ctx.lineWidth = 6;
+          ctx.beginPath(); ctx.arc(sx, cy, 20, 0, Math.PI * 2); ctx.stroke();
+          ctx.strokeStyle = '#4ade80';
+          ctx.beginPath(); ctx.arc(sx, cy, 20, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2); ctx.stroke();
+          ctx.font = '900 12px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fde047';
+          ctx.fillText(pct > 0 ? `💚 戰復 ${Math.round(pct * 100)}%` : `💀 瀕死 ${Math.ceil(p.bleedoutTimer || 0)}s`, sx, cy - 28);
+        } else {
+          ctx.font = '900 13px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillStyle = p.slot === 2 ? '#8ce99a' : '#ffe066';
+          ctx.fillText(p.slot === 2 ? 'P2 隊友' : 'P1', sx, p.y - 218);
+        }
         ctx.restore();
       }
     }
@@ -2829,6 +3694,23 @@ function render() {
   if (G.flashAlpha > 0) {
     ctx.save(); ctx.globalAlpha = G.flashAlpha; ctx.fillStyle = G.flashColor;
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H); ctx.restore();
+  }
+  if (G.resonanceTimer > 0 && G.resonanceBanner) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, G.resonanceTimer);
+    ctx.fillStyle = 'rgba(10,14,24,0.72)';
+    ctx.fillRect(0, 210, CANVAS_W, 88);
+    ctx.strokeStyle = '#ffe066';
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(0, 210); ctx.lineTo(CANVAS_W, 210); ctx.moveTo(0, 298); ctx.lineTo(CANVAS_W, 298); ctx.stroke();
+    ctx.font = '900 38px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe066';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 6;
+    ctx.strokeText(G.resonanceBanner, CANVAS_W / 2, 266);
+    ctx.fillText(G.resonanceBanner, CANVAS_W / 2, 266);
+    ctx.restore();
   }
 }
 
