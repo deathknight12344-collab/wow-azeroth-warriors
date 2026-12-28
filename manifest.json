@@ -1,0 +1,12 @@
+{
+  "name": "魔獸經典團本：艾澤拉斯無雙",
+  "short_name": "艾澤拉斯無雙",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0a0c12",
+  "theme_color": "#0a0c12",
+  "lang": "zh-Hant",
+  "description": "魔獸經典團本 2.5D 橫向動作無雙遊戲（20 關經典團本 × 8 大傳奇英雄 × WebRTC 雙人合作）"
+}

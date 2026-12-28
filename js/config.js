@@ -1,0 +1,456 @@
+'use strict';
+
+// ================= v2.0 遠端共用素材庫與 8 首真實 MP3 映射表 =================
+const ASSET_VER = '2.0.0';
+const ASSETS_BASE = 'https://deathknight12344-collab.github.io/taojinke-assets';
+const RUN_CKPT_KEY = 'wow_azeroth_run_ckpt_v12';
+
+const ASSET_TIERS = {
+  tier0: [
+    { id: '#34', file: 'pack_hero_portraits_3d.json', label: '英雄頭像' },
+    { id: '#40', file: 'pack_wow_heroes_anim_3d.json', label: '經典英雄動作' },
+    { id: '#46', file: 'pack_wow_heroes_exp_anim_3d.json', label: '傳奇英雄動作' },
+    { id: '#35', file: 'pack_roguelike_badges_3d.json', label: '肉鴿強化徽章' },
+    { id: '#23', file: 'pack_vfx_combat_3d.json', label: '戰鬥特效光環' },
+    { id: '#42', file: 'pack_wow_beatemup_props_3d.json', label: '場景道具與橘武' }
+  ],
+  tier1a: [
+    { id: '#41', file: 'pack_wow_raid_enemies_anim_3d.json', label: '團本首領與雜兵' },
+    { id: '#43', file: 'pack_wow_raids_stages_hd.json', label: '經典團本長景' }
+  ],
+  tier1b: [
+    { id: '#44', file: 'pack_wow_raid_bosses_exp_anim_3d.json', label: '擴充十大魔王動作' },
+    { id: '#45', file: 'pack_wow_raids_exp_stages_hd.json', label: '擴充十大團本長景' }
+  ]
+};
+
+const BGM_REAL_BASE = ASSETS_BASE + '/audio';
+const BGM_MP3_MAP = {
+  lobby_1: {
+    id: 'lobby_1',
+    name: '旅店營火（真實交響）',
+    file: 'bgm_real_15_wow_tavern_camp.mp3',
+    url: BGM_REAL_BASE + '/bgm_real_15_wow_tavern_camp.mp3?v=' + ASSET_VER,
+    fallbackTrack: 'bgm_08_wow_march'
+  },
+  lobby_2: {
+    id: 'lobby_2',
+    name: '魯特琴酒館（真實編曲）',
+    file: 'bgm_real_19_cider_tavern_lute.mp3',
+    url: BGM_REAL_BASE + '/bgm_real_19_cider_tavern_lute.mp3?v=' + ASSET_VER,
+    fallbackTrack: 'bgm_05_weapon_prep'
+  },
+  raid_general: {
+    id: 'raid_general',
+    name: '艾澤拉斯史詩交響（一般團本）',
+    file: 'bgm_real_07_wow_epic_orchestra.mp3',
+    url: BGM_REAL_BASE + '/bgm_real_07_wow_epic_orchestra.mp3?v=' + ASSET_VER,
+    fallbackTrack: 'bgm_wow_arcade_molten'
+  },
+  raid_ruins: {
+    id: 'raid_ruins',
+    name: '古堡遺跡征途（遺跡團本）',
+    file: 'bgm_real_16_ro_castle_epic.mp3',
+    url: BGM_REAL_BASE + '/bgm_real_16_ro_castle_epic.mp3?v=' + ASSET_VER,
+    fallbackTrack: 'bgm_wow_arcade_fel'
+  },
+  raid_sanctum: {
+    id: 'raid_sanctum',
+    name: '星輝聖殿進行曲（聖殿團本）',
+    file: 'bgm_real_10_protoss_sanctum.mp3',
+    url: BGM_REAL_BASE + '/bgm_real_10_protoss_sanctum.mp3?v=' + ASSET_VER,
+    fallbackTrack: 'bgm_wow_arcade_warchief'
+  },
+  raid_scourge_boss1: {
+    id: 'raid_scourge_boss1',
+    name: '冰冠城塞（亡靈寒冰／魔王一階段）',
+    file: 'bgm_real_11_icecrown_citadel.mp3',
+    url: BGM_REAL_BASE + '/bgm_real_11_icecrown_citadel.mp3?v=' + ASSET_VER,
+    fallbackTrack: 'bgm_09_icecrown_citadel'
+  },
+  boss_enrage: {
+    id: 'boss_enrage',
+    name: '末日啟示錄（狂暴二階段／Boss Rush）',
+    file: 'bgm_real_04_boss_apocalypse.mp3',
+    url: BGM_REAL_BASE + '/bgm_real_04_boss_apocalypse.mp3?v=' + ASSET_VER,
+    fallbackTrack: 'bgm_16_final_overload'
+  },
+  victory: {
+    id: 'victory',
+    name: '榮耀凱旋（勝利結算）',
+    file: 'bgm_real_18_victory_triumph.mp3',
+    url: BGM_REAL_BASE + '/bgm_real_18_victory_triumph.mp3?v=' + ASSET_VER,
+    fallbackTrack: 'bgm_08_wow_march'
+  }
+};
+
+const LOBBY_BGM_KEYS = ['lobby_1', 'lobby_2'];
+const REAL_JUKEBOX_IDS = [
+  'lobby_1', 'lobby_2', 'raid_general', 'raid_ruins',
+  'raid_sanctum', 'raid_scourge_boss1', 'boss_enrage', 'victory'
+];
+
+const BUILD_VERSION = 'v2.0';
+// 四段式冷卻時間基準（秒）：主武 0s / 次武短 CD 3.0s / 重招中 CD 7.5s / 大絕長 CD 22.0s
+const SKILL_CDS = { wep1: 0, wep2: 3.0, wep3: 7.5, wep4: 22.0 };
+const STORAGE_KEY = 'tjk_wow_arcade_save_v1';
+const CANVAS_W = 1280;
+const CANVAS_H = 720;
+const LANE_TOP = 408;
+const LANE_BOTTOM = 682;
+const BASELINE_RATIO = 366 / 384;
+
+// ================= 註冊 4 首全新自訂魔獸街機無雙專屬配樂（溫厚低通 <= 1080Hz） =================
+const CUSTOM_WOW_TRACKS = [
+  {
+    id: 'bgm_wow_arcade_molten',
+    code: '#17',
+    name: '熔火無雙・重金屬街機',
+    tag: 'wow_arcade',
+    genre: '高速重金屬街機清版（熔火／黑翼／巨龍）',
+    usage: '熔火之心、奧妮克希亞、黑翼之巢、巨龍之魂',
+    bpm: 136,
+    leadCutoff: 1020,
+    leadWave: 'sawtooth',
+    bassWave: 'triangle',
+    bassCutoff: 390,
+    swing: 0,
+    kick:  [1,0,1,0, 1,0,0,1, 1,0,1,0, 1,1,0,0, 1,0,1,0, 1,0,0,1, 1,0,1,1, 1,0,1,0],
+    snare: [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,1, 0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,1,1],
+    hat:   [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,1, 1,0,1,0, 1,0,1,0, 1,0,1,0, 1,1,1,0],
+    bass:  ['D2','D2','D2','-', 'F2','-','E2','-', 'D2','D2','C2','-', 'Bb1','-','A1','-',
+            'D2','D2','F2','-', 'G2','-','A2','-', 'Bb1','-','C2','-', 'D2','-','A1','-'],
+    chord: ['D3','-','-','-', 'F3','-','-','-', 'C3','-','-','-', 'Bb2','-','A2','-',
+            'D3','-','-','-', 'G3','-','-','-', 'Bb2','-','C3','-', 'D3','-','-','-'],
+    lead:  ['D4','-','F4','E4', 'D4','-','A4','-', 'G4','F4','E4','D4', 'C4','-','A3','-',
+            'D4','E4','F4','G4', 'A4','-','Bb4','A4', 'G4','-','E4','-', 'D4','-','-','-']
+  },
+  {
+    id: 'bgm_wow_arcade_fel',
+    code: '#18',
+    name: '燃燒遠征・邪能激戰',
+    tag: 'wow_arcade',
+    genre: '高速弗里吉亞邪能搖滾（黑暗神廟／暗夜堡）',
+    usage: '海加爾山、黑暗神廟、太陽之井、暗夜堡',
+    bpm: 140,
+    leadCutoff: 1050,
+    leadWave: 'sawtooth',
+    bassWave: 'triangle',
+    bassCutoff: 410,
+    swing: 0,
+    kick:  [1,0,0,1, 1,0,1,0, 1,0,0,1, 1,0,1,1, 1,0,0,1, 1,0,1,0, 1,1,0,1, 1,0,1,0],
+    snare: [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,1,0, 0,0,0,0, 1,0,0,0, 0,0,0,0, 1,1,0,1],
+    hat:   [1,1,0,1, 1,0,1,1, 1,1,0,1, 1,0,1,0, 1,1,0,1, 1,0,1,1, 1,0,1,0, 1,1,1,0],
+    bass:  ['E2','E2','F2','-', 'E2','E2','G2','-', 'F2','-','E2','-', 'D2','-','B1','-',
+            'E2','E2','G2','-', 'A2','-','G2','-', 'F2','-','E2','-', 'D2','-','E2','-'],
+    chord: ['E3','-','-','-', 'F3','-','-','-', 'G3','-','-','-', 'F3','-','E3','-',
+            'E3','-','-','-', 'A3','-','-','-', 'F3','-','D3','-', 'E3','-','-','-'],
+    lead:  ['E4','F4','G4','-', 'B4','-','A4','G4', 'F4','E4','D4','E4', 'F4','-','E4','-',
+            'E4','G4','B4','-', 'C5','B4','A4','G4', 'F4','-','D4','-', 'E4','-','-','-']
+  },
+  {
+    id: 'bgm_wow_arcade_scourge',
+    code: '#19',
+    name: '冰冠天譴・交響無雙',
+    tag: 'wow_arcade',
+    genre: '哥德史詩交響無雙（納克薩瑪斯／冰冠城塞）',
+    usage: '納克薩瑪斯、奧杜亞、冰冠城塞、冰封王座',
+    bpm: 128,
+    leadCutoff: 960,
+    leadWave: 'sawtooth',
+    bassWave: 'triangle',
+    bassCutoff: 370,
+    swing: 0,
+    kick:  [1,0,0,0, 1,0,1,0, 1,0,0,1, 1,0,0,0, 1,0,0,0, 1,0,1,0, 1,0,1,0, 1,1,0,0],
+    snare: [0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,1, 0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,1,1],
+    hat:   [1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,1],
+    bass:  ['C2','-','C2','G1', 'Ab1','-','Ab1','-', 'F1','-','G1','-', 'C2','-','G1','-',
+            'C2','-','Eb2','-', 'F2','-','D2','-', 'Ab1','-','G1','-', 'C2','-','-','-'],
+    chord: ['C3','-','-','-', 'Ab2','-','-','-', 'F2','-','G2','-', 'C3','-','-','-',
+            'C3','-','Eb3','-', 'F3','-','D3','-', 'Ab2','-','G2','-', 'C3','-','-','-'],
+    lead:  ['C4','-','Eb4','D4', 'C4','-','G4','-', 'Ab4','G4','F4','Eb4', 'D4','-','G3','-',
+            'C4','D4','Eb4','F4', 'G4','-','Ab4','G4', 'F4','Eb4','D4','-', 'C4','-','-','-']
+  },
+  {
+    id: 'bgm_wow_arcade_warchief',
+    code: '#20',
+    name: '部落戰鼓・奧格瑪狂潮',
+    tag: 'wow_arcade',
+    genre: '熱血部落戰鼓街機突擊（毒蛇／風暴／圍攻奧格瑪）',
+    usage: '毒蛇神殿、風暴要塞、安其拉、圍攻奧格瑪',
+    bpm: 144,
+    leadCutoff: 1060,
+    leadWave: 'sawtooth',
+    bassWave: 'triangle',
+    bassCutoff: 400,
+    swing: 0,
+    kick:  [1,0,1,0, 1,0,1,0, 1,0,0,1, 1,1,0,0, 1,0,1,0, 1,0,1,0, 1,0,1,1, 1,0,1,0],
+    snare: [0,0,0,0, 1,0,0,1, 0,0,0,0, 1,0,1,0, 0,0,0,0, 1,0,0,1, 0,0,0,0, 1,1,1,0],
+    hat:   [1,0,1,1, 1,0,1,0, 1,0,1,1, 1,0,1,0, 1,0,1,1, 1,0,1,0, 1,1,1,0, 1,0,1,0],
+    bass:  ['A1','A1','C2','-', 'D2','-','C2','-', 'A1','A1','G1','-', 'E1','-','G1','-',
+            'A1','A1','D2','-', 'E2','-','D2','-', 'C2','-','G1','-', 'A1','-','E1','-'],
+    chord: ['A2','-','-','-', 'D3','-','-','-', 'G2','-','-','-', 'E2','-','-','-',
+            'A2','-','-','-', 'D3','-','E3','-', 'C3','-','G2','-', 'A2','-','-','-'],
+    lead:  ['A4','-','G4','E4', 'A4','-','C5','-', 'D5','C5','A4','G4', 'E4','-','G4','-',
+            'A4','C5','D5','-', 'E5','-','D5','C5', 'A4','-','G4','-', 'A4','-','-','-']
+  }
+];
+
+// 點唱機輪播清單（優先魔獸無雙 4 首新曲＋原版精選魔獸／魔王曲）
+const JUKEBOX_IDS = [
+  'bgm_wow_arcade_molten', 'bgm_wow_arcade_fel', 'bgm_wow_arcade_scourge', 'bgm_wow_arcade_warchief',
+  'bgm_08_wow_march', 'bgm_09_icecrown_citadel', 'bgm_02_abyss_battle', 'bgm_07_doom_boss', 'bgm_16_final_overload'
+];
+
+// ================= 難度、大秘境詞綴與傳說飾品（遊戲性 #9, #12） =================
+const DIFFICULTIES = {
+  normal: { name: '普通團本', hpMul: 1.0, atkMul: 1.0, honorMul: 1.0 },
+  heroic: { name: '英雄難度', hpMul: 1.4, atkMul: 1.28, honorMul: 1.45 },
+  mythic: { name: '史詩傳奇', hpMul: 1.9, atkMul: 1.6, honorMul: 2.0 }
+};
+
+const AFFIXES = [
+  { id: 'fortified', name: '強韌', desc: '菁英與雜兵生命 +20%，通關軍功 +35%' },
+  { id: 'raging', name: '激怒', desc: '敵人低血量時攻速提升，通關軍功 +35%' },
+  { id: 'bolster', name: '爆發', desc: '連殺攻速與怒氣加速，但敵傷 +12%' },
+  { id: 'sanguine', name: '血池', desc: '菁英死亡留下短暫毒池，閃避即安全' }
+];
+
+const TRINKETS = [
+  { id: 'tr_fang', name: '🐉 龍牙飾物', desc: '全攻速 +15%、暴擊 +6%' },
+  { id: 'tr_will', name: '💀 死神的意志', desc: '每擊殺 1 敵攻擊 +1%（最高 +35%）' },
+  { id: 'tr_onyxia', name: '🛡️ 奧妮克希亞護符', desc: '常駐減傷 +12%、彈反反傷 +40%' },
+  { id: 'tr_darkmoon', name: '🃏 暗月卡片：偉大', desc: '開局 60% 怒氣、法力與援護加速 25%' }
+];
+
+// ================= 8 大傳奇英雄（含陣營羈絆＆元素屬性） =================
+const HEROES = [
+  {
+    id: 'hero_paladin', w1: { name: '灰燼連斬', vfx: 'vfx_crit_slash' }, w2: { name: '十字軍打擊', vfx: 'vfx_holy_aura' }, w3: { name: '奉獻聖錘', vfx: 'vfx_holy_aura' }, w4: { name: '灰燼聖光裁決', vfx: 'vfx_holy_aura' }, name: '聖騎士', title: '灰燼使者・聖光審判', faction: 'light', elem: 'burn',
+    portrait: 'port_wow_paladin', color: '#ffd43b',
+    hp: 1180, atk: 74, spd: 325, range: 145, crit: 0.18, isRanged: false,
+    passiveName: '聖盾保命', passiveDesc: '每關受致命傷觸發 1 次 3 秒聖盾並回 35% 血',
+    skillName: '審判聖錘', skillDesc: '聖光震盪重擊、削甲並附加燃燒', skillVfx: 'vfx_holy_aura', skillCost: 35,
+    ultName: '灰燼聖光斬', ultDesc: '神聖爆發清場、破甲並回 18% 血', ultVfx: 'vfx_holy_aura'
+  },
+  {
+    id: 'hero_dk', w1: { name: '符文冰斬', vfx: 'vfx_crit_slash' }, w2: { name: '凜風衝擊', vfx: 'vfx_ice_shatter' }, w3: { name: '死亡凋零・冰柱', vfx: 'vfx_ice_shatter' }, w4: { name: '辛德拉苟莎之怒', vfx: 'vfx_ice_shatter' }, name: '死亡騎士', title: '寒冰符文劍・天譴領主', faction: 'shadow', elem: 'chill',
+    portrait: 'port_wow_deathknight', color: '#4dabf7',
+    hp: 1280, atk: 76, spd: 300, range: 150, crit: 0.16, isRanged: false,
+    passiveName: '死亡虹吸', passiveDesc: '每次擊殺回復 4% 最大生命值',
+    skillName: '凜風衝擊', skillDesc: '寒冰裂地爆發並附加冰緩減速', skillVfx: 'vfx_ice_shatter', skillCost: 35,
+    ultName: '冰龍吐息・凋零', ultDesc: '寒冰衝擊凍結敵軍並大量削甲', ultVfx: 'vfx_ice_shatter'
+  },
+  {
+    id: 'hero_dh', w1: { name: '雙刃亂舞', vfx: 'vfx_crit_slash' }, w2: { name: '邪能衝刺', vfx: 'vfx_fel_shockwave' }, w3: { name: '刃舞・混亂新星', vfx: 'vfx_fel_shockwave' }, w4: { name: '惡魔化身・眼稜', vfx: 'vfx_fel_shockwave' }, name: '惡魔獵人', title: '埃辛諾斯雙刃・極速刺客', faction: 'shadow', elem: 'shock',
+    portrait: 'port_wow_demonhunter', color: '#39e66b',
+    hp: 980, atk: 72, spd: 395, range: 138, crit: 0.28, isRanged: false,
+    passiveName: '惡魔之怒', passiveDesc: '連擊 15+ 時暴擊傷害額外 +35%',
+    skillName: '邪能衝刺', skillDesc: '高速穿透敵陣並附加感電易傷', skillVfx: 'vfx_fel_shockwave', skillCost: 30,
+    ultName: '惡魔化身・眼稜', ultDesc: '邪能毀滅光束收割雜兵並重創護甲', ultVfx: 'vfx_fel_shockwave'
+  },
+  {
+    id: 'hero_mage', w1: { name: '奧術火球', vfx: 'vfx_fire_explosion' }, w2: { name: '火焰衝擊', vfx: 'vfx_fire_explosion' }, w3: { name: '烈焰風暴・冰環', vfx: 'vfx_ice_shatter' }, w4: { name: '炎爆隕石雨', vfx: 'vfx_fire_explosion' }, name: '大法師', title: '奧術火焰・元素砲台', faction: 'arcane', elem: 'burn',
+    portrait: 'port_wow_archmage', color: '#ff922b',
+    hp: 880, atk: 112, spd: 325, range: 380, crit: 0.26, isRanged: true, projVfx: 'vfx_fire_explosion',
+    passiveName: '奧術回流', passiveDesc: '法力自動回復速度額外 +45%',
+    skillName: '烈焰風暴', skillDesc: '前方大範圍烈焰爆燃附加灼燒', skillVfx: 'vfx_fire_explosion', skillCost: 35,
+    ultName: '炎爆隕石雨', ultDesc: '流星轟炸清場並引爆燃燒反應', ultVfx: 'vfx_fire_explosion'
+  },
+  {
+    id: 'hero_thrall', w1: { name: '毀滅重擊', vfx: 'vfx_crit_slash' }, w2: { name: '連鎖閃電', vfx: 'vfx_tesla_orb' }, w3: { name: '熔岩地震術', vfx: 'vfx_fire_explosion' }, w4: { name: '風暴大地震擊', vfx: 'vfx_tesla_orb' }, name: '索爾', title: '毀滅之錘・雷霆薩滿', faction: 'horde', elem: 'shock',
+    portrait: null, color: '#3bc9db',
+    hp: 1150, atk: 75, spd: 330, range: 165, crit: 0.20, isRanged: false,
+    passiveName: '風怒打擊', passiveDesc: '普攻 22% 機率追加一道連鎖閃電',
+    skillName: '連鎖閃電', skillDesc: '召喚風暴雷球並附加感電易傷', skillVfx: 'vfx_tesla_orb', skillCost: 35,
+    ultName: '毀滅大地震擊', ultDesc: '雷霆崩裂震飛全場並重創魔王護甲', ultVfx: 'vfx_tesla_orb'
+  },
+  {
+    id: 'hero_sylvanas', w1: { name: '暗影連射', vfx: 'vfx_acid_splash' }, w2: { name: '凋零黑箭', vfx: 'vfx_acid_splash' }, w3: { name: '毒蛇哀嚎箭', vfx: 'vfx_rail_beam' }, w4: { name: '女妖暗影箭雨', vfx: 'vfx_acid_splash' }, name: '希瓦娜斯', title: '暗影長弓・女妖之王', faction: 'horde', elem: 'poison',
+    portrait: null, color: '#be4bdb',
+    hp: 910, atk: 108, spd: 375, range: 430, crit: 0.29, isRanged: true, projVfx: 'vfx_acid_splash',
+    passiveName: '黑箭穿刺', passiveDesc: '對空中浮空敵人與魔王暴擊率 +12%',
+    skillName: '凋零黑箭', skillDesc: '三連穿透毒箭附加劇毒腐蝕', skillVfx: 'vfx_acid_splash', skillCost: 30,
+    ultName: '女妖之嚎・箭雨', ultDesc: '暗影箭雨貫穿全場並觸發過載', ultVfx: 'vfx_acid_splash'
+  },
+  {
+    id: 'hero_varian', w1: { name: '薩拉邁恩斬', vfx: 'vfx_crit_slash' }, w2: { name: '致死打擊', vfx: 'vfx_crit_slash' }, w3: { name: '英勇飛躍破甲', vfx: 'vfx_fire_explosion' }, w4: { name: '獅心劍刃風暴', vfx: 'vfx_crit_slash' }, name: '瓦里安', title: '薩拉邁恩巨劍・暴風之王', faction: 'light', elem: 'burn',
+    portrait: null, color: '#ff6b6b',
+    hp: 1240, atk: 80, spd: 335, range: 158, crit: 0.23, isRanged: false,
+    passiveName: '獅心狂戰', passiveDesc: '血量每損失 10%，全攻擊力提升 +4%',
+    skillName: '英勇飛躍斬', skillDesc: '巨劍重劈雙倍削甲並大幅擊飛', skillVfx: 'vfx_crit_slash', skillCost: 35,
+    ultName: '獅心無雙亂舞', ultDesc: '雙刃暴擊連斬破防收割戰場', ultVfx: 'vfx_crit_slash'
+  },
+  {
+    id: 'hero_malfurion', w1: { name: '翡翠星火', vfx: 'vfx_holy_aura' }, w2: { name: '月火憤怒', vfx: 'vfx_acid_splash' }, w3: { name: '糾纏藤蔓颱風', vfx: 'vfx_acid_splash' }, w4: { name: '翡翠星落之怒', vfx: 'vfx_holy_aura' }, name: '瑪法里恩', title: '翡翠法杖・大德魯伊', faction: 'arcane', elem: 'poison',
+    portrait: null, color: '#69db7c',
+    hp: 1020, atk: 104, spd: 340, range: 370, crit: 0.22, isRanged: true, projVfx: 'vfx_holy_aura',
+    passiveName: '自然庇佑', passiveDesc: '每 5 秒自動回復 2.5% 最大生命',
+    skillName: '翡翠藤蔓', skillDesc: '自然能量束縛並附加劇毒侵蝕', skillVfx: 'vfx_acid_splash', skillCost: 35,
+    ultName: '星落・自然之怒', ultDesc: '翡翠星落清場並回復 18% 生命', ultVfx: 'vfx_holy_aura'
+  }
+];
+
+// 雙英雄羈絆（遊戲性 #5）
+function getSynergy(h1, h2) {
+  if (!h1 || !h2 || h1.id === h2.id) return { name: '孤狼無雙', desc: '基礎攻擊 +5%', atkBonus: 0.05, hpBonus: 0 };
+  if (h1.faction === h2.faction) {
+    const map = {
+      light: { name: '聖光聯盟羈絆', desc: '生命 +12%、攻擊 +10%', atkBonus: 0.10, hpBonus: 0.12 },
+      shadow: { name: '暗影天譴羈絆', desc: '暴擊傷害 +25%、攻擊 +12%', atkBonus: 0.12, hpBonus: 0.06 },
+      horde: { name: '部落之魂羈絆', desc: '全攻 +14%、移速 +8%', atkBonus: 0.14, hpBonus: 0.06 },
+      arcane: { name: '秘法自然議會', desc: '攻擊 +12%、法力回復 +30%', atkBonus: 0.12, hpBonus: 0.08 }
+    };
+    return map[h1.faction] || { name: '艾澤拉斯聯軍', desc: '攻擊 +10%、生命 +10%', atkBonus: 0.10, hpBonus: 0.10 };
+  }
+  return { name: '跨陣營元素共鳴', desc: '攻擊 +8%、元素反應傷害 +25%', atkBonus: 0.08, hpBonus: 0.08 };
+}
+
+// ================= 20 關經典團本（配置專屬魔獸無雙新曲＋魔王曲） =================
+const STAGES = [
+  { id: 1, name: '熔火之心', bg: 'bg_wow_mc_cavern', boss: 'wow_side_boss_ragnaros', bossName: '炎魔拉格納羅斯', bgm: 'bgm_wow_arcade_molten', bossBgm: 'bgm_02_abyss_battle', prop: 'wow_prop_fel_brazier', mobs: ['wow_side_mob_fel_orc', 'wow_side_mob_korkron'], bossVfx: 'vfx_fire_explosion', hazardName: '熔岩火柱', realBgm: 'raid_general' },
+  { id: 2, name: '奧妮克希亞巢穴', bg: 'bg_wow_onyxia_lair', boss: 'wow_exp_boss_onyxia', bossName: '黑龍公主奧妮克希亞', bgm: 'bgm_wow_arcade_molten', bossBgm: 'bgm_02_abyss_battle', prop: 'wow_prop_barrel', mobs: ['wow_side_mob_korkron', 'wow_side_mob_fel_orc'], bossVfx: 'vfx_fire_explosion', hazardName: '深呼吸烈焰', realBgm: 'raid_general' },
+  { id: 3, name: '黑翼之巢', bg: 'bg_wow_bwl_hall', boss: 'wow_exp_boss_nefarian', bossName: '黑翼之主奈法利安', bgm: 'bgm_wow_arcade_molten', bossBgm: 'bgm_07_doom_boss', prop: 'wow_prop_iron_crate', mobs: ['wow_side_mob_korkron', 'wow_side_mob_scourge_knight'], bossVfx: 'vfx_fire_explosion', hazardName: '暗影烈焰', realBgm: 'raid_general' },
+  { id: 4, name: '安其拉神廟', bg: 'bg_wow_aq40_temple', boss: 'wow_exp_boss_cthun', bossName: '古神克蘇恩', bgm: 'bgm_wow_arcade_warchief', bossBgm: 'bgm_07_doom_boss', prop: 'wow_prop_barrel', mobs: ['wow_side_mob_fel_orc', 'wow_side_mob_valkyr'], bossVfx: 'vfx_acid_splash', hazardName: '黑暗凝視眼稜', realBgm: 'raid_ruins' },
+  { id: 5, name: '納克薩瑪斯', bg: 'bg_wow_naxx_hall', boss: 'wow_side_boss_kelthuzad', bossName: '巫妖克爾蘇加德', bgm: 'bgm_wow_arcade_scourge', bossBgm: 'bgm_09_icecrown_citadel', prop: 'wow_prop_ice_crystal', mobs: ['wow_side_mob_scourge_knight', 'wow_side_mob_valkyr'], bossVfx: 'vfx_ice_shatter', hazardName: '暗影裂隙', realBgm: 'raid_scourge_boss1' },
+  { id: 6, name: '毒蛇神殿', bg: 'bg_wow_serpentshrine', boss: 'wow_exp_boss_vashj', bossName: '瓦許女士', bgm: 'bgm_wow_arcade_warchief', bossBgm: 'bgm_02_abyss_battle', prop: 'wow_prop_barrel', mobs: ['wow_side_mob_valkyr', 'wow_side_mob_fel_orc'], bossVfx: 'vfx_tesla_orb', hazardName: '靜電風暴', realBgm: 'raid_ruins' },
+  { id: 7, name: '風暴要塞', bg: 'bg_wow_tempest_keep', boss: 'wow_exp_boss_kaelthas', bossName: '凱爾薩斯・逐日者', bgm: 'bgm_wow_arcade_warchief', bossBgm: 'bgm_02_abyss_battle', prop: 'wow_prop_fel_brazier', mobs: ['wow_side_mob_valkyr', 'wow_side_mob_korkron'], bossVfx: 'vfx_fire_explosion', hazardName: '鳳凰烈焰衝擊', realBgm: 'raid_sanctum' },
+  { id: 8, name: '海加爾山', bg: 'bg_wow_hyjal_summit', boss: 'wow_exp_boss_archimonde', bossName: '汙染者阿克蒙德', bgm: 'bgm_wow_arcade_fel', bossBgm: 'bgm_07_doom_boss', prop: 'wow_prop_fel_brazier', mobs: ['wow_side_mob_fel_orc', 'wow_side_mob_scourge_knight'], bossVfx: 'vfx_fel_shockwave', hazardName: '末日之火', realBgm: 'raid_general' },
+  { id: 9, name: '黑暗神廟下水道', bg: 'bg_wow_bt_sewer', boss: null, eliteBoss: 'wow_side_mob_fel_orc', bossName: '邪能前哨督軍（菁英戰）', bgm: 'bgm_wow_arcade_fel', bossBgm: 'bgm_06_corridor_rush', prop: 'wow_prop_barrel', mobs: ['wow_side_mob_fel_orc', 'wow_side_mob_korkron'], bossVfx: 'vfx_fel_shockwave', hazardName: '邪能毒爆', realBgm: 'raid_ruins' },
+  { id: 10, name: '黑暗神廟大殿', bg: 'bg_wow_bt_halls', boss: null, eliteBoss: 'wow_side_mob_valkyr', bossName: '神廟高階議會（菁英連戰）', bgm: 'bgm_wow_arcade_fel', bossBgm: 'bgm_06_corridor_rush', prop: 'wow_prop_fel_brazier', mobs: ['wow_side_mob_valkyr', 'wow_side_mob_fel_orc'], bossVfx: 'vfx_fel_shockwave', hazardName: '神廟審判', realBgm: 'raid_ruins' },
+  { id: 11, name: '黑暗神廟之巔', bg: 'bg_wow_bt_summit', boss: 'wow_side_boss_illidan', bossName: '背叛者伊利丹', bgm: 'bgm_wow_arcade_fel', bossBgm: 'bgm_07_doom_boss', prop: 'wow_prop_fel_brazier', mobs: ['wow_side_mob_fel_orc', 'wow_side_mob_valkyr'], bossVfx: 'vfx_fel_shockwave', hazardName: '埃辛諾斯烈焰', realBgm: 'raid_ruins' },
+  { id: 12, name: '太陽之井高地', bg: 'bg_wow_sunwell', boss: 'wow_exp_boss_kiljaeden', bossName: '欺詐者基爾加丹', bgm: 'bgm_wow_arcade_fel', bossBgm: 'bgm_07_doom_boss', prop: 'wow_prop_fel_brazier', mobs: ['wow_side_mob_fel_orc', 'wow_side_mob_valkyr'], bossVfx: 'vfx_fire_explosion', hazardName: '千魂之暗', realBgm: 'raid_sanctum' },
+  { id: 13, name: '奧杜亞', bg: 'bg_wow_ulduar', boss: 'wow_exp_boss_yoggsaron', bossName: '千喉之魔尤格薩倫', bgm: 'bgm_wow_arcade_scourge', bossBgm: 'bgm_07_doom_boss', prop: 'wow_prop_iron_crate', mobs: ['wow_side_mob_scourge_knight', 'wow_side_mob_valkyr'], bossVfx: 'vfx_acid_splash', hazardName: '瘋狂暗影裂痕', realBgm: 'raid_sanctum' },
+  { id: 14, name: '冰冠城塞中庭', bg: 'bg_wow_icc_courtyard', boss: null, eliteBoss: 'wow_side_mob_scourge_knight', bossName: '天譴死亡領主（突圍戰）', bgm: 'bgm_wow_arcade_scourge', bossBgm: 'bgm_09_icecrown_citadel', prop: 'wow_prop_ice_crystal', mobs: ['wow_side_mob_scourge_knight', 'wow_side_mob_valkyr'], bossVfx: 'vfx_ice_shatter', hazardName: '死亡凋零', realBgm: 'raid_scourge_boss1' },
+  { id: 15, name: '冰冠尖塔', bg: 'bg_wow_icc_spire', boss: 'wow_side_boss_sindragosa', bossName: '冰霜巨龍辛德拉苟莎', bgm: 'bgm_wow_arcade_scourge', bossBgm: 'bgm_09_icecrown_citadel', prop: 'wow_prop_ice_crystal', mobs: ['wow_side_mob_scourge_knight', 'wow_side_mob_valkyr'], bossVfx: 'vfx_ice_shatter', hazardName: '極寒冰墓', realBgm: 'raid_scourge_boss1' },
+  { id: 16, name: '冰封王座', bg: 'bg_wow_frozen_throne', boss: 'wow_side_boss_arthas', bossName: '巫妖王阿薩斯', bgm: 'bgm_wow_arcade_scourge', bossBgm: 'bgm_09_icecrown_citadel', prop: 'wow_prop_ice_crystal', mobs: ['wow_side_mob_scourge_knight', 'wow_side_mob_valkyr'], bossVfx: 'vfx_ice_shatter', hazardName: '褻瀆黑水', realBgm: 'raid_scourge_boss1' },
+  { id: 17, name: '巨龍之魂', bg: 'bg_wow_dragon_soul', boss: 'wow_exp_boss_deathwing', bossName: '滅世者死亡之翼', bgm: 'bgm_wow_arcade_molten', bossBgm: 'bgm_16_final_overload', prop: 'wow_prop_iron_crate', mobs: ['wow_side_mob_fel_orc', 'wow_side_mob_korkron'], bossVfx: 'vfx_fire_explosion', hazardName: '大災變隕石', realBgm: 'raid_sanctum' },
+  { id: 18, name: '圍攻奧格瑪城門', bg: 'bg_wow_soo_gates', boss: null, eliteBoss: 'wow_side_mob_korkron', bossName: '柯爾克隆鋼鐵指揮官', bgm: 'bgm_wow_arcade_warchief', bossBgm: 'bgm_06_corridor_rush', prop: 'wow_prop_iron_crate', mobs: ['wow_side_mob_korkron', 'wow_side_mob_fel_orc'], bossVfx: 'vfx_fire_explosion', hazardName: '鋼鐵砲擊', realBgm: 'raid_general' },
+  { id: 19, name: '圍攻奧格瑪地下堡壘', bg: 'bg_wow_soo_underhold', boss: 'wow_side_boss_garrosh', bossName: '卡爾洛斯・地獄吼', bgm: 'bgm_wow_arcade_warchief', bossBgm: 'bgm_07_doom_boss', prop: 'wow_prop_iron_crate', mobs: ['wow_side_mob_korkron', 'wow_side_mob_fel_orc'], bossVfx: 'vfx_crit_slash', hazardName: '亞煞極腐化漩渦', realBgm: 'raid_general' },
+  { id: 20, name: '暗夜堡（終局決戰）', bg: 'bg_wow_nighthold', boss: 'wow_exp_boss_guldan', bossName: '古爾丹・終極覺醒', bgm: 'bgm_wow_arcade_fel', bossBgm: 'bgm_16_final_overload', prop: 'wow_prop_fel_brazier', mobs: ['wow_side_mob_fel_orc', 'wow_side_mob_valkyr', 'wow_side_mob_scourge_knight'], bossVfx: 'vfx_fel_shockwave', hazardName: '薩格拉斯邪能風暴', realBgm: 'raid_ruins' }
+];
+
+const ROGUE_POOL = [
+  { id: 'r_atk', name: '泰坦狂暴之力', icon: 'ico_rapid_fire', desc: '全攻擊力 +22%，普攻揮砍與移動速度提升', apply: (b) => { b.atkMul += 0.22; b.spdMul += 0.08; } },
+  { id: 'r_multi', name: '順劈旋風連斬', icon: 'ico_multishot', desc: '攻擊判定範圍 +28%，群怪清場更暴力', apply: (b) => { b.rangeMul += 0.28; } },
+  { id: 'r_pierce', name: '破甲貫穿打擊', icon: 'ico_pierce_laser', desc: '暴擊率 +15%，對護甲條削甲效率 +45%', apply: (b) => { b.critAdd += 0.15; b.armorDmgMul += 0.45; } },
+  { id: 'r_chain', name: '風暴連鎖雷弧', icon: 'ico_chain_lightning', desc: '每次普攻 35% 機率觸發閃電震盪與感電', apply: (b) => { b.chainLightning = true; b.atkMul += 0.10; } },
+  { id: 'r_burn', name: '熔火烈焰附魔', icon: 'ico_inferno_burn', desc: '攻擊附加烈焰爆傷 +18%，擊破場景物必掉補給', apply: (b) => { b.atkMul += 0.18; b.bonusLoot = true; } },
+  { id: 'r_toxic', name: '暗影腐蝕劇毒', icon: 'ico_toxic_acid', desc: '對魔王與菁英傷害額外 +28%', apply: (b) => { b.bossDmgMul += 0.28; } },
+  { id: 'r_vamp', name: '血魄符文吸血', icon: 'ico_vampiric_leech', desc: '每次命中回復 2.2% 最大生命，超長長廊續戰神器', apply: (b) => { b.lifesteal += 0.022; } },
+  { id: 'r_aegis', name: '聖光神盾護體', icon: 'ico_aegis_reflect', desc: '最大生命 +25% 並回血 50%，常駐減傷 15%', apply: (b) => { b.hpMul += 0.25; b.dmgReduce += 0.15; b.healNow = 0.5; } },
+  { id: 'r_magnet', name: '秘法疾風步伐', icon: 'ico_magnet_field', desc: '移速 +18%、法力回復加倍、援護冷卻縮短 30%', apply: (b) => { b.spdMul += 0.18; b.mpRegenMul += 0.8; b.allyCdMul *= 0.7; } },
+  { id: 'r_fever', name: '無雙狂熱超載', icon: 'ico_fever_overload', desc: '怒氣累積 +40%、無雙與處決傷害 +28%', apply: (b) => { b.rageMul += 0.4; b.ultMul += 0.28; } }
+];
+
+const TALENTS = [
+  { id: 't_atk', name: '⚔️ 泰坦之力', desc: '每級全英雄基礎攻擊 +8%', max: 10, baseCost: 120 },
+  { id: 't_hp', name: '❤️ 巨龍之血', desc: '每級全英雄最大生命 +10%', max: 10, baseCost: 120 },
+  { id: 't_crit', name: '💥 嗜血暴擊', desc: '每級基礎暴擊率 +3%', max: 8, baseCost: 150 },
+  { id: 't_rage', name: '🔥 無雙湧動', desc: '每級怒氣累積與破甲效率 +12%', max: 8, baseCost: 150 },
+  { id: 't_luck', name: '👑 傳說眷顧', desc: '每級橘武掉落率與持續時間 +15%', max: 6, baseCost: 180 }
+];
+
+
+// ================= v1.5 戰間軍需整備商店（花費關內金幣購買下一關武器與技能） =================
+const SHOP_WEAPONS = [
+  { id: 'w_ashbringer', name: '灰燼使者（聖光覺醒）', price: 180, icon: 'wow_item_ashbringer', legKey: 'wow_item_ashbringer', desc: '下一關開場獲得 20s 灰燼使者橘武覺醒＋整關攻擊 +18%' },
+  { id: 'w_frostmourne', name: '霜之哀傷（極寒符文）', price: 180, icon: 'wow_item_frostmourne', legKey: 'wow_item_frostmourne', desc: '下一關開場獲得 20s 霜之哀傷覺醒＋普攻 25% 冰凍緩速敵軍' },
+  { id: 'w_warglaives', name: '埃辛諾斯雙戰刃', price: 200, icon: 'wow_item_warglaives', legKey: 'wow_item_warglaives', desc: '下一關開場獲得 20s 雙戰刃覺醒＋攻速移速 +15%、暴擊 +10%' },
+  { id: 'w_sulfuras', name: '炎魔之手薩弗拉斯', price: 220, icon: 'wow_item_sulfuras', legKey: 'wow_item_sulfuras', desc: '下一關開場獲得 22s 薩弗拉斯覺醒＋破甲效率 +40%' }
+];
+
+const SHOP_SKILLS = [
+  { id: 's_chain', name: '連鎖雷霆捲軸', price: 140, icon: 'ico_chain_lightning', desc: '下一關所有攻擊 40% 機率額外觸發雷霆震盪波' },
+  { id: 's_vamp', name: '血魄吸血附魔', price: 150, icon: 'ico_vampiric_leech', desc: '下一關命中額外回復 3.2% 最大生命，長廊續戰利器' },
+  { id: 's_pierce', name: '破甲重擊戰技書', price: 160, icon: 'ico_pierce_laser', desc: '下一關職業戰技傷害 +45%、削甲效率 +50%' },
+  { id: 's_fury', name: '滿怒無雙合劑', price: 130, icon: 'ico_fever_overload', desc: '下一關開場直接 100% 滿怒氣＋戰友援護零冷卻' },
+  { id: 's_aegis', name: '奧術神盾捲軸', price: 120, icon: 'ico_aegis_reflect', desc: '下一關常駐減傷 +20%、戰技法力消耗降低 30%' },
+  { id: 's_feast', name: '烤乳豬盛宴（即時）', price: 80, icon: 'wow_item_boar_feast', instant: true, desc: '立即在營地回滿 100% 生命與法力' },
+  { id: 's_strudel', name: '法力點心禮盒', price: 65, icon: 'wow_item_mana_strudel', desc: '下一關法力自然回復 +65%，戰技連發不停歇' }
+];
+
+const LEGENDARY_ITEMS = [
+  { key: 'wow_item_ashbringer', name: '灰燼使者', color: '#ffe066', vfx: 'vfx_holy_aura' },
+  { key: 'wow_item_frostmourne', name: '霜之哀傷', color: '#74c0fc', vfx: 'vfx_ice_shatter' },
+  { key: 'wow_item_warglaives', name: '埃辛諾斯雙刃', color: '#69db7c', vfx: 'vfx_fel_shockwave' },
+  { key: 'wow_item_sulfuras', name: '炎魔之手薩弗拉斯', color: '#ff922b', vfx: 'vfx_fire_explosion' }
+];
+
+// ================= 狀態與存檔 =================
+const RUN_QUESTS = [
+  { id: 'q_combo', label: '達成 40 連擊', check: () => G.maxComboRun >= 40, prog: () => `${Math.min(40, G.maxComboRun)}/40` },
+  { id: 'q_props', label: '擊破 6 個場景物', check: () => G.propsBrokenRun >= 6, prog: () => `${Math.min(6, G.propsBrokenRun)}/6` },
+  { id: 'q_perfect', label: '完美彈反/閃避 2 次', check: () => G.perfectCount >= 2, prog: () => `${Math.min(2, G.perfectCount)}/2` },
+  { id: 'q_ally', label: '發動戰友援護 2 次', check: () => G.allyCallsRun >= 2, prog: () => `${Math.min(2, G.allyCallsRun)}/2` }
+];
+const MERCHANT_ITEMS = [
+  { id: 'm_feast', name: '🍖 滿血盛宴大餐', cost: 80, icon: 'wow_item_boar_feast', desc: '立即回滿 100% 血量與法力，怒氣 +40', apply: () => { if (G.player) { G.player.hp = G.player.maxHp; G.player.mp = G.player.maxMp; G.player.rage = Math.min(G.player.maxRage, G.player.rage + 40); } } },
+  { id: 'm_leg', name: '👑 即刻橘武覺醒箱', cost: 130, icon: 'wow_item_ashbringer', desc: '立刻裝備隨機傳說橘武並持續 18 秒', apply: () => { if (G.player) { const leg = LEGENDARY_ITEMS[Math.floor(Math.random() * LEGENDARY_ITEMS.length)]; G.player.legendary = leg; G.player.legendaryTimer = 18; } } },
+  { id: 'm_rune', name: '🛡️ 泰坦破甲符文', cost: 110, icon: 'ico_pierce_laser', desc: '本局攻擊 +15%、破甲效率 +35%、減傷 +10%', apply: () => { G.buffs.atkMul += 0.15; G.buffs.armorDmgMul += 0.35; G.buffs.dmgReduce += 0.10; } }
+];
+
+let saveData = {
+  honor: 300,
+  bestCombo: 0,
+  cleared: [],
+  stars: {}, // { stageId: 1..3 }
+  talents: { t_atk: 0, t_hp: 0, t_crit: 0, t_rage: 0, t_luck: 0 },
+  selectedHero: 'hero_paladin',
+  partnerHero: 'hero_thrall',
+  selectedTrinket: 'tr_fang',
+  selectedStage: 1,
+  difficulty: 'normal',
+  affixEnabled: true,
+  mastery: {}
+};
+function getHeroMasteryLv(hid) {
+  const xp = (saveData.mastery && saveData.mastery[hid]) || 0;
+  return Math.min(10, 1 + Math.floor(xp / 250));
+}
+function addHeroMasteryXp(hid, amt) {
+  if (!saveData.mastery) saveData.mastery = {};
+  const prev = getHeroMasteryLv(hid);
+  saveData.mastery[hid] = (saveData.mastery[hid] || 0) + amt;
+  const next = getHeroMasteryLv(hid);
+  if (next > prev) showToast(`⭐ 英雄熟練度升級！Lv.${next}（基礎攻血 +${(next-1)*3}%）`);
+}
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && typeof p === 'object') {
+        saveData.honor = Number(p.honor) || 0;
+        saveData.bestCombo = Number(p.bestCombo) || 0;
+        saveData.cleared = Array.isArray(p.cleared) ? p.cleared : [];
+        saveData.stars = (p.stars && typeof p.stars === 'object') ? p.stars : {};
+        saveData.talents = Object.assign({ t_atk: 0, t_hp: 0, t_crit: 0, t_rage: 0, t_luck: 0 }, p.talents || {});
+        if (HEROES.some(h => h.id === p.selectedHero)) saveData.selectedHero = p.selectedHero;
+        if (HEROES.some(h => h.id === p.partnerHero)) saveData.partnerHero = p.partnerHero;
+        if (saveData.partnerHero === saveData.selectedHero) {
+          const alt = HEROES.find(h => h.id !== saveData.selectedHero);
+          if (alt) saveData.partnerHero = alt.id;
+        }
+        if (TRINKETS.some(t => t.id === p.selectedTrinket)) saveData.selectedTrinket = p.selectedTrinket;
+        if (p.selectedStage >= 1 && p.selectedStage <= 20) saveData.selectedStage = p.selectedStage;
+        if (DIFFICULTIES[p.difficulty]) saveData.difficulty = p.difficulty;
+        if (typeof p.affixEnabled === 'boolean') saveData.affixEnabled = p.affixEnabled;
+        if (p.mastery && typeof p.mastery === 'object') saveData.mastery = p.mastery;
+      }
+    }
+  } catch (e) {}
+}
+function persistSave() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saveData)); } catch (e) {}
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('toastMsg');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2300);
+}

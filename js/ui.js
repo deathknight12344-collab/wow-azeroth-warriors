@@ -1,0 +1,1058 @@
+'use strict';
+
+// ================= 肉鴿三選一與星級結算 =================
+function openRogueModal(context) {
+  resetInputs();
+  G.state = 'rogue';
+  G.rogueContext = context;
+  G.roguePickedIdx = -1;
+  G.rogueChoices = ROGUE_POOL.slice().sort(() => Math.random() - 0.5).slice(0, 3);
+  const titleEl = document.getElementById('rogueTitle');
+  const btnEl = document.getElementById('btnRogueConfirm');
+  const skipBtn = document.getElementById('btnRogueSkipPrep');
+  if (context === 'shrine') {
+    if (titleEl) titleEl.textContent = '⛩️ 艾澤拉斯戰神祭壇！領取長廊戰術祝福';
+    if (btnEl) btnEl.textContent = '✅ 確認領取祝福並繼續推進';
+    if (skipBtn) skipBtn.style.display = 'none';
+  } else {
+    if (titleEl) titleEl.textContent = '🏆 魔王討伐成功！先選戰術強化再進整備營地';
+    if (btnEl) btnEl.textContent = '✅ 確認裝備 → 進入軍需整備營地';
+    if (skipBtn) skipBtn.style.display = 'inline-block';
+  }
+  renderRogueModal();
+  document.getElementById('rogueModal').classList.add('active');
+  audio.playSfx('sfx_loot_levelup');
+}
+
+
+function renderRogueModal() {
+  const wrap = document.getElementById('rogueCards');
+  const btn = document.getElementById('btnRogueConfirm');
+  if (!wrap || !btn) return;
+  wrap.innerHTML = '';
+  G.rogueChoices.forEach((c, idx) => {
+    const card = document.createElement('div');
+    card.className = 'rogue-card' + (G.roguePickedIdx === idx ? ' selected' : '');
+    const src = (window.GAME_ASSETS && window.GAME_ASSETS[c.icon]) || '';
+    card.innerHTML = `<img src="${src}" alt="${c.name}"><div class="rogue-card-title">${c.name}</div><div class="rogue-card-desc">${c.desc}</div>`;
+    card.addEventListener('click', () => { G.roguePickedIdx = idx; renderRogueModal(); });
+    wrap.appendChild(card);
+  });
+  btn.disabled = (G.roguePickedIdx < 0);
+}
+
+function confirmRogueAndAdvance() {
+  if (G.roguePickedIdx < 0) return;
+  const picked = G.rogueChoices[G.roguePickedIdx];
+  if (picked) {
+    picked.apply(G.buffs);
+    if (G.player) {
+      const p = G.player;
+      const newMaxHp = Math.round(p.def.hp * (1 + saveData.talents.t_hp * 0.10 + (p.synergy ? p.synergy.hpBonus : 0)) * G.buffs.hpMul);
+      if (newMaxHp > p.maxHp) {
+        p.hp += (newMaxHp - p.maxHp);
+        p.maxHp = newMaxHp;
+      }
+      if (G.buffs.healNow) {
+        p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * G.buffs.healNow));
+        G.buffs.healNow = 0;
+      }
+      updateHudDom(true);
+    }
+    showToast(`✨ 已裝備：${picked.name}`);
+  }
+  document.getElementById('rogueModal').classList.remove('active');
+  document.getElementById('merchantModal').classList.remove('active');
+  if (G.rogueContext === 'shrine') {
+    G.state = 'playing';
+    if (G.mode === 'endless') spawnEndlessWave();
+  } else {
+    // 過關選完肉鴿後，先進入「戰間軍需整備營地」（v1.5）
+    G.gold += Math.round(140 * getComboRankInfo(G.maxComboRun).honorMul);
+    openPrepCamp();
+  }
+}
+
+
+// ================= v1.5 戰間軍需整備營地邏輯 =================
+function getNextStageDef() {
+  if (G.mode === 'bossrush') return G.bossRushList[G.bossRushIdx + 1] || G.bossRushList[0];
+  return STAGES[G.stageIdx + 1] || STAGES[0];
+}
+
+function openPrepCamp() {
+  resetInputs();
+  G.state = 'prep';
+  audio.playLobbyBgm();
+  renderPrepCamp();
+  document.getElementById('prepModal').classList.add('active');
+}
+
+function buyPrepItem(item) {
+  if (G.gold < item.price) {
+    showToast('🪙 團本金幣不足！');
+    return;
+  }
+  if (!item.instant && G.nextStageGear.includes(item.id)) return;
+  G.gold -= item.price;
+  audio.playSfx('sfx_loot_levelup');
+  if (item.instant) {
+    if (G.player) {
+      G.player.hp = G.player.maxHp;
+      G.player.mp = G.player.maxMp;
+    }
+    showToast(`🍖 已享用【${item.name}】，生命與法力全滿！`);
+  } else {
+    G.nextStageGear.push(item.id);
+    showToast(`✅ 已購買【${item.name}】，將於下一關生效！`);
+  }
+  renderPrepCamp();
+}
+
+function renderPrepCamp() {
+  const nextSt = getNextStageDef();
+  const infoEl = document.getElementById('prepNextInfo');
+  if (infoEl) {
+    infoEl.textContent = G.mode === 'bossrush'
+      ? `下一場 Boss Rush：${nextSt.name}｜守關魔王：${nextSt.bossName}`
+      : `下一關預告：第 ${nextSt.id} 關・${nextSt.name}｜守關魔王：${nextSt.bossName}`;
+  }
+  const gEl = document.getElementById('prepGoldText');
+  if (gEl) gEl.textContent = G.gold;
+  const hpEl = document.getElementById('prepHpInfo');
+  if (hpEl && G.player) {
+    hpEl.textContent = `❤️ ${G.player.def.name} 生命 ${Math.ceil(G.player.hp)}/${G.player.maxHp}`;
+  }
+
+  const renderList = (containerId, list) => {
+    const wrap = document.getElementById(containerId);
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    list.forEach(item => {
+      const bought = !item.instant && G.nextStageGear.includes(item.id);
+      const canAfford = G.gold >= item.price;
+      const card = document.createElement('div');
+      card.className = 'shop-card' + (bought ? ' bought' : '');
+      const src = (window.GAME_ASSETS && window.GAME_ASSETS[item.icon]) || '';
+      card.innerHTML = `
+        <div class="shop-card-top">
+          <img src="${src}" alt="${item.name}">
+          <div>
+            <div class="shop-card-name">${item.name}</div>
+            <div style="font-size:11px;color:#ffd43b;font-weight:800;">🪙 ${item.price} G</div>
+          </div>
+        </div>
+        <div class="shop-card-desc">${item.desc}</div>
+        <button class="btn btn-sm ${(!bought && canAfford) ? 'btn-primary' : ''}" ${(bought || !canAfford) ? 'disabled' : ''}>
+          ${bought ? '✅ 已裝備於下一關' : (canAfford ? `購買（${item.price} G）` : '金幣不足')}
+        </button>
+      `;
+      card.querySelector('button').addEventListener('click', () => buyPrepItem(item));
+      wrap.appendChild(card);
+    });
+  };
+  renderList('shopWeapons', SHOP_WEAPONS);
+  renderList('shopSkills', SHOP_SKILLS);
+
+  const strip = document.getElementById('prepHeroStrip');
+  if (strip) {
+    strip.innerHTML = '';
+    HEROES.forEach(h => {
+      const chip = document.createElement('button');
+      chip.className = 'prep-hero-chip' + (saveData.selectedHero === h.id ? ' selected' : '');
+      chip.textContent = h.name;
+      chip.addEventListener('click', () => {
+        saveData.selectedHero = h.id;
+        persistSave();
+        if (G.player) {
+          const ratio = G.player.hp / G.player.maxHp;
+          G.player = createPlayer();
+          G.player.hp = Math.max(100, Math.round(G.player.maxHp * ratio));
+        }
+        audio.playSfx('sfx_reload_mag');
+        renderPrepCamp();
+      });
+      strip.appendChild(chip);
+    });
+  }
+
+  const sumEl = document.getElementById('prepBoughtSummary');
+  if (sumEl) {
+    sumEl.textContent = G.nextStageGear.length > 0
+      ? `已整備下一關裝備：${G.nextStageGear.length} 項`
+      : '尚未購買下一關專屬裝備（保留金幣可累積至更深團本）';
+  }
+}
+
+function launchNextStageFromPrep() {
+  document.getElementById('prepModal').classList.remove('active');
+  if (G.mode === 'endless') {
+    applyActiveStageGear();
+    G.state = 'playing';
+    spawnEndlessWave();
+    return;
+  }
+  if (G.mode === 'bossrush') G.bossRushIdx++;
+  else G.stageIdx++;
+  G.state = 'playing';
+  initStage(true);
+  if (NET.role === 'host' && NET.connected) {
+    NET.send({ type: 'stage', stageIdx: G.stageIdx, mode: G.mode });
+  }
+}
+
+
+// ================= 地精黑市商人／姿態切換／戰吼嘲諷／防卡關 =================
+function openMerchantModal() {
+  resetInputs();
+  G.state = 'merchant';
+  G.merchantPickedIdx = -1;
+  renderMerchantModal();
+  document.getElementById('merchantModal').classList.add('active');
+  audio.playSfx('sfx_loot_levelup');
+}
+function renderMerchantModal() {
+  const hEl = document.getElementById('merchantHonor');
+  if (hEl) hEl.textContent = saveData.honor + G.earnedHonor;
+  const wrap = document.getElementById('merchantCards');
+  const btn = document.getElementById('btnMerchantBuy');
+  if (!wrap || !btn) return;
+  wrap.innerHTML = '';
+  const totalH = saveData.honor + G.earnedHonor;
+  MERCHANT_ITEMS.forEach((it, idx) => {
+    const card = document.createElement('div');
+    card.className = 'rogue-card' + (G.merchantPickedIdx === idx ? ' selected' : '');
+    const src = (window.GAME_ASSETS && window.GAME_ASSETS[it.icon]) || '';
+    card.innerHTML = `
+      <img src="${src}" alt="${it.name}">
+      <div class="rogue-card-title">${it.name}</div>
+      <div class="rogue-card-desc">${it.desc}<br><b style="color:#ffd43b;">價格：${it.cost} 軍功</b></div>
+    `;
+    card.addEventListener('click', () => { G.merchantPickedIdx = idx; renderMerchantModal(); });
+    wrap.appendChild(card);
+  });
+  const sel = MERCHANT_ITEMS[G.merchantPickedIdx];
+  btn.disabled = !sel || totalH < sel.cost;
+}
+function confirmMerchantBuy() {
+  const sel = MERCHANT_ITEMS[G.merchantPickedIdx];
+  if (!sel) return;
+  if (saveData.honor + G.earnedHonor < sel.cost) { showToast('軍功不足！'); return; }
+  if (G.earnedHonor >= sel.cost) G.earnedHonor -= sel.cost;
+  else { const rem = sel.cost - G.earnedHonor; G.earnedHonor = 0; saveData.honor = Math.max(0, saveData.honor - rem); persistSave(); }
+  sel.apply();
+  document.getElementById('merchantModal').classList.remove('active');
+  G.state = 'playing';
+  showToast(`💰 已購買：${sel.name}！`);
+  updateHudDom(true);
+}
+function skipMerchant() {
+  document.getElementById('merchantModal').classList.remove('active');
+  G.state = 'playing';
+  showToast('⚡ 離開黑市，繼續向右推進 ➔');
+}
+
+// ================= 輸入系統（含長按蓄力重擊） ================= 
+const keys = {};
+const joy = { active: false, id: null, dx: 0, dy: 0 };
+function resetInputs() {
+  for (const k in keys) keys[k] = false;
+  joy.active = false; joy.id = null; joy.dx = 0; joy.dy = 0;
+  const knob = document.getElementById('joyKnob');
+  if (knob) knob.style.transform = 'translate(0px, 0px)';
+  if (G.player) { G.player.charging = false; G.player.chargeTime = 0; }
+}
+window.addEventListener('blur', resetInputs);
+window.addEventListener('pointerdown', () => audio.unlock(), { passive: true });
+
+window.addEventListener('keydown', (e) => {
+  audio.unlock();
+  const k = e.key.toLowerCase();
+  if (keys[k]) return;
+  keys[k] = true;
+  if (G.state === 'playing' && (G.player || (NET.role === 'client' && NET.connected))) {
+    if (k === 'j') {
+      if (NET.role === 'client' && NET.connected) triggerPlayerAction('wep1');
+      else if (G.player) { G.player.charging = true; G.player.chargeTime = 0; }
+    }
+    else if (k === 'k') triggerPlayerAction('wep2');
+    else if (k === 'o' || k === 'e') triggerPlayerAction('wep3');
+    else if (k === 'h') triggerPlayerAction('guard');
+    else if (k === 'l' || k === ' ') { e.preventDefault(); triggerPlayerAction('dodge'); }
+    else if (k === 'u') triggerPlayerAction('wep4');
+    else if (k === 'i') triggerPlayerAction('ally');
+    else if (k === 'q') toggleStance();
+    else if (k === 't') triggerTaunt();
+    else if (k === 'escape') togglePause();
+  }
+});
+window.addEventListener('keyup', (e) => {
+  const k = e.key.toLowerCase();
+  keys[k] = false;
+  if (k === 'j' && G.state === 'playing' && G.player && G.player.charging) {
+    const held = G.player.chargeTime;
+    G.player.charging = false;
+    G.player.chargeTime = 0;
+    triggerPlayerAction(held >= 0.42 ? 'charged' : 'normal');
+  }
+});
+
+function setupTouchControls() {
+  const joyZone = document.getElementById('joyZone');
+  const joyKnob = document.getElementById('joyKnob');
+  if (joyZone && joyKnob) {
+    const updateJoy = (cx0, cy0) => {
+      const rect = joyZone.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2, maxR = rect.width * 0.36;
+      let dx = cx0 - cx, dy = cy0 - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
+      joy.dx = dx / maxR; joy.dy = dy / maxR;
+      joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+    };
+    const resetJoy = () => { joy.active = false; joy.id = null; joy.dx = 0; joy.dy = 0; joyKnob.style.transform = 'translate(0px, 0px)'; };
+    joyZone.addEventListener('pointerdown', (e) => { e.preventDefault(); joy.active = true; joy.id = e.pointerId; if (joyZone.setPointerCapture) joyZone.setPointerCapture(e.pointerId); updateJoy(e.clientX, e.clientY); });
+    joyZone.addEventListener('pointermove', (e) => { if (!joy.active || e.pointerId !== joy.id) return; e.preventDefault(); updateJoy(e.clientX, e.clientY); });
+    const endJoy = (e) => { if (joy.id !== null && e.pointerId !== joy.id) return; resetJoy(); };
+    joyZone.addEventListener('pointerup', endJoy);
+    joyZone.addEventListener('pointercancel', endJoy);
+  }
+
+  const btnWep1 = document.getElementById('btnWep1');
+  if (btnWep1) {
+    btnWep1.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (NET.role === 'client' && NET.connected) { triggerPlayerAction('wep1'); return; }
+      if (G.player) { G.player.charging = true; G.player.chargeTime = 0; }
+    });
+    const releaseWep1 = (e) => {
+      e.preventDefault();
+      if (G.player && G.player.charging) {
+        const held = G.player.chargeTime;
+        G.player.charging = false; G.player.chargeTime = 0;
+        triggerPlayerAction(held >= 0.42 ? 'charged' : 'wep1');
+      }
+    };
+    btnWep1.addEventListener('pointerup', releaseWep1);
+    btnWep1.addEventListener('pointercancel', releaseWep1);
+  }
+
+  const bindPad = (id, act) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('pointerdown', (e) => { e.preventDefault(); triggerPlayerAction(act); });
+  };
+  bindPad('btnWep2', 'wep2');
+  bindPad('btnWep3', 'wep3');
+  bindPad('btnWep4', 'wep4');
+  bindPad('btnDodge', 'dodge');
+  bindPad('btnGuard', 'guard');
+  bindPad('btnAlly', 'ally');
+}
+
+
+function updateClientHudDom(s) {
+  if (!s) return;
+  const p2 = s.p2;
+  const p1 = s.p1;
+  const myUnit = p2 || p1;
+  if (myUnit) {
+    const myDef = HEROES.find(h => h.id === myUnit.id) || HEROES[0];
+    const av = document.getElementById('hudAvatar');
+    if (av && myDef) av.src = (myDef.portrait && window.GAME_ASSETS && window.GAME_ASSETS[myDef.portrait]) ? window.GAME_ASSETS[myDef.portrait] : (window.GAME_ASSETS && window.GAME_ASSETS[myDef.id + '_idle'] || '');
+    const nm = document.getElementById('hudHeroName');
+    if (nm && myDef) nm.textContent = (p2 ? 'P2 ' : 'P1 ') + myDef.name;
+    const hpText = document.getElementById('hudHpText');
+    if (hpText) hpText.textContent = myUnit.dn ? '倒地待救' : `${myUnit.hp}/${myUnit.mhp}`;
+    const bHp = document.getElementById('barHp');
+    if (bHp) bHp.style.width = `${Math.max(0, (myUnit.hp / Math.max(1, myUnit.mhp)) * 100)}%`;
+    const bMp = document.getElementById('barMp');
+    if (bMp && myUnit.mmp) bMp.style.width = `${Math.max(0, (myUnit.mp / myUnit.mmp) * 100)}%`;
+    const bRage = document.getElementById('barRage');
+    if (bRage && myUnit.mrg) bRage.style.width = `${Math.max(0, (myUnit.rg / myUnit.mrg) * 100)}%`;
+
+    const setCdBtn = (btnId, cdId, cdVal, lblId, lblText) => {
+      const btn = document.getElementById(btnId);
+      const ov = document.getElementById(cdId);
+      const lb = lblId ? document.getElementById(lblId) : null;
+      if (lb && lblText) lb.textContent = lblText;
+      if (btn) btn.classList.toggle('cooling', cdVal > 0);
+      if (ov) ov.textContent = cdVal > 0 ? `${cdVal.toFixed(1)}s` : '';
+    };
+    const cds = myUnit.cds || { wep2: 0, wep3: 0, wep4: 0 };
+    const l1 = document.getElementById('lblWep1');
+    if (l1 && myDef) l1.textContent = (myDef.w1 && myDef.w1.name ? myDef.w1.name.slice(0, 4) : '主武') + ' J';
+    setCdBtn('btnWep2', 'cdWep2', cds.wep2 || 0, 'lblWep2', ((myDef && myDef.w2 && myDef.w2.name) ? myDef.w2.name.slice(0, 4) : '次武') + ' K');
+    setCdBtn('btnWep3', 'cdWep3', cds.wep3 || 0, 'lblWep3', ((myDef && myDef.w3 && myDef.w3.name) ? myDef.w3.name.slice(0, 4) : '重招') + ' O');
+    const ultReady = (cds.wep4 <= 0) || (myUnit.rg >= (myUnit.mrg || 100));
+    setCdBtn('btnWep4', 'cdWep4', ultReady ? 0 : (cds.wep4 || 0), 'lblWep4', ((myDef && myDef.w4 && myDef.w4.name) ? myDef.w4.name.slice(0, 4) : '大絕') + ' U');
+    const btnWep4 = document.getElementById('btnWep4');
+    if (btnWep4) btnWep4.classList.toggle('ready', ultReady);
+  }
+  // 在副血條顯示房主 P1 狀態
+  const p2Hud = document.getElementById('p2Hud');
+  if (p2Hud && p1) {
+    p2Hud.classList.add('active');
+    const p1Def = HEROES.find(h => h.id === p1.id) || HEROES[0];
+    const av2 = document.getElementById('hudAvatarP2');
+    if (av2 && p1Def) av2.src = (p1Def.portrait && window.GAME_ASSETS && window.GAME_ASSETS[p1Def.portrait]) ? window.GAME_ASSETS[p1Def.portrait] : (window.GAME_ASSETS && window.GAME_ASSETS[p1Def.id + '_idle'] || '');
+    const nm2 = document.getElementById('hudHeroNameP2');
+    if (nm2 && p1Def) nm2.textContent = 'P1 房主 ' + p1Def.name;
+    const hp2 = document.getElementById('hudHpTextP2');
+    if (hp2) hp2.textContent = p1.dn ? '倒地待救' : `${p1.hp}/${p1.mhp}`;
+    const bHp2 = document.getElementById('barHpP2');
+    if (bHp2) bHp2.style.width = `${Math.max(0, (p1.hp / Math.max(1, p1.mhp)) * 100)}%`;
+  }
+  const csb = document.getElementById('coopScaleBadge');
+  if (csb) csb.classList.add('active');
+  const st = currentStageDef();
+  const stTitle = document.getElementById('hudStageTitle');
+  if (stTitle && st) stTitle.textContent = `第 ${st.id} 關｜${st.name}（雙人連線）`;
+  const wInfo = document.getElementById('hudWaveInfo');
+  if (wInfo) wInfo.textContent = `區域 ${Math.min(8, (s.waveIndex || 0) + 1)}/8｜餘敵 ${(s.en || []).length}｜🪙 ${s.gold || 0}G｜擊殺 ${s.kills || 0}`;
+
+  const boss = (s.en || []).find(e => e.kd === 'boss');
+  const bossHud = document.getElementById('bossHud');
+  if (bossHud) {
+    if (boss) {
+      bossHud.classList.add('active');
+      const pTag = boss.ph >= 3 ? '【P3 終焉】' : (boss.ph === 2 ? '【P2 狂暴】' : '【P1】');
+      const bn = document.getElementById('bossName');
+      if (bn) bn.textContent = `${boss.nm} ${pTag}`;
+      const bh = document.getElementById('bossHpText');
+      if (bh) bh.textContent = `${boss.hp} / ${boss.mhp}`;
+      const bf = document.getElementById('bossHpFill');
+      if (bf) bf.style.width = `${Math.max(0, (boss.hp / Math.max(1, boss.mhp)) * 100)}%`;
+      const ba = document.getElementById('bossArmorFill');
+      if (ba) ba.style.width = `${Math.max(0, (boss.ar / Math.max(1, boss.mar || 1)) * 100)}%`;
+    } else {
+      bossHud.classList.remove('active');
+    }
+  }
+  const cw = document.getElementById('comboWrap');
+  if (cw) {
+    cw.classList.toggle('active', (s.combo || 0) >= 2);
+    if ((s.combo || 0) >= 2) {
+      const cc = document.getElementById('comboCount');
+      if (cc) cc.textContent = `${s.combo} HIT!`;
+    }
+  }
+}
+
+
+// ================= DOM HUD 節流更新（90ms） =================
+function updateHudDom(force) {
+  const now = performance.now();
+  if (!force && now - G.lastHudTime < 90) return;
+  G.lastHudTime = now;
+  if (!G.player) return;
+
+  const p = G.player;
+  const hpText = document.getElementById('hudHpText');
+  if (hpText) hpText.textContent = `${Math.ceil(p.hp)}/${p.maxHp}`;
+  const bHp = document.getElementById('barHp');
+  if (bHp) bHp.style.width = `${Math.max(0, (p.hp / p.maxHp) * 100)}%`;
+  const bMp = document.getElementById('barMp');
+  if (bMp) bMp.style.width = `${Math.max(0, (p.mp / p.maxMp) * 100)}%`;
+  const bRage = document.getElementById('barRage');
+  if (bRage) bRage.style.width = `${Math.max(0, (p.rage / p.maxRage) * 100)}%`;
+
+  // 更新 P2 HUD 與雙人 3.5× 徽章
+  const p2Hud = document.getElementById('p2Hud');
+  if (p2Hud) {
+    p2Hud.classList.toggle('active', !!G.player2);
+    if (G.player2) {
+      const hp2 = document.getElementById('hudHpTextP2');
+      if (hp2) hp2.textContent = G.player2.downed ? '倒地待救' : `${Math.ceil(G.player2.hp)}/${G.player2.maxHp}`;
+      const bHp2 = document.getElementById('barHpP2');
+      if (bHp2) bHp2.style.width = `${Math.max(0, (G.player2.hp / G.player2.maxHp) * 100)}%`;
+    }
+  }
+  const csb = document.getElementById('coopScaleBadge');
+  if (csb) csb.classList.toggle('active', NET.isCoopActive());
+
+  // 更新四段冷卻武技按鈕與倒數遮罩
+  const setCdBtn = (btnId, cdId, cdVal, lblId, lblText) => {
+    const btn = document.getElementById(btnId);
+    const ov = document.getElementById(cdId);
+    const lb = lblId ? document.getElementById(lblId) : null;
+    if (lb && lblText) lb.textContent = lblText;
+    if (btn) btn.classList.toggle('cooling', cdVal > 0);
+    if (ov) ov.textContent = cdVal > 0 ? `${cdVal.toFixed(1)}s` : '';
+  };
+  const l1 = document.getElementById('lblWep1');
+  if (l1) l1.textContent = (p.def.w1 && p.def.w1.name ? p.def.w1.name.slice(0, 4) : '主武') + ' J';
+  setCdBtn('btnWep2', 'cdWep2', p.cds ? p.cds.wep2 : 0, 'lblWep2', ((p.def.w2 && p.def.w2.name) ? p.def.w2.name.slice(0, 4) : '次武') + ' K');
+  setCdBtn('btnWep3', 'cdWep3', p.cds ? p.cds.wep3 : 0, 'lblWep3', ((p.def.w3 && p.def.w3.name) ? p.def.w3.name.slice(0, 4) : '重招') + ' O');
+  const ultReady = (p.cds && p.cds.wep4 <= 0) || (p.rage >= p.maxRage);
+  setCdBtn('btnWep4', 'cdWep4', ultReady ? 0 : (p.cds ? p.cds.wep4 : 0), 'lblWep4', ((p.def.w4 && p.def.w4.name) ? p.def.w4.name.slice(0, 4) : '大絕') + ' U');
+  const btnWep4 = document.getElementById('btnWep4');
+  if (btnWep4) btnWep4.classList.toggle('ready', ultReady);
+  setCdBtn('btnAlly', 'cdAlly', G.allyCd, null, null);
+
+  const liveDps = Math.round(G.totalDamage / Math.max(1, G.runSeconds));
+  const wInfo = document.getElementById('hudWaveInfo');
+  if (wInfo) {
+    wInfo.textContent = G.mode === 'endless'
+      ? `無盡第 ${G.endlessWave} 波｜餘敵 ${G.enemies.length}｜🪙 ${G.gold}G｜DPS ${liveDps}`
+      : `區域 ${Math.min(8, G.waveIndex + 1)}/8｜餘敵 ${G.enemies.length}｜🪙 ${G.gold}G｜軍功 +${G.earnedHonor}`;
+  }
+  const plb = document.getElementById('prepLoadoutBadge');
+  if (plb) {
+    plb.classList.toggle('active', G.activeStageGear.length > 0);
+    if (G.activeStageGear.length > 0) plb.textContent = `🎒 整備強化 ×${G.activeStageGear.length}`;
+  }
+  const bt = document.getElementById('btnTaunt');
+  if (bt) bt.textContent = G.tauntCd > 0 ? `⏳${Math.ceil(G.tauntCd)}` : '📢';
+  const qb = document.getElementById('questBadge');
+  if (qb && G.runQuest) {
+    qb.classList.add('active');
+    qb.textContent = G.runQuestDone ? `✅ 懸賞完成：${G.runQuest.label}` : `📜 ${G.runQuest.label} (${G.runQuest.prog()})`;
+  }
+  const bnb = document.getElementById('bannerBadge');
+  if (bnb) bnb.classList.toggle('active', G.banners.some(bn => Math.hypot(p.x - bn.x, p.y - bn.y) < 165));
+
+  const boss = G.enemies.find(e => e.kind === 'boss');
+  const bossHud = document.getElementById('bossHud');
+  if (bossHud) {
+    if (boss) {
+      bossHud.classList.add('active');
+      const ph = boss.phase || 1;
+      const pTag = ph >= 3 ? '【P3 終焉】' : (ph === 2 ? '【P2 狂暴】' : '【P1】');
+      const barsLeft = boss.barHp ? Math.max(1, Math.ceil(boss.hp / boss.barHp)) : 1;
+      const barRem = boss.barHp ? (boss.hp - (barsLeft - 1) * boss.barHp) : boss.hp;
+      const barPct = boss.barHp ? Math.max(0, Math.min(100, (barRem / boss.barHp) * 100)) : 0;
+      const barColors = {
+        3: 'linear-gradient(90deg, #6741d9, #ae3ec9)',
+        2: 'linear-gradient(90deg, #d9480f, #ff922b)',
+        1: 'linear-gradient(90deg, #a61111, #ff4747)'
+      };
+      document.getElementById('bossName').textContent = `💀 ${boss.name} ${pTag}`;
+      const bb = document.getElementById('bossBarsBadge');
+      if (bb) bb.textContent = `×${barsLeft}`;
+      document.getElementById('bossHpText').textContent = `${Math.max(0, Math.ceil(boss.hp))} / ${boss.maxHp}`;
+      const fill = document.getElementById('bossHpFill');
+      const under = document.getElementById('bossHpUnder');
+      if (fill) { fill.style.width = `${barPct}%`; fill.style.background = barColors[barsLeft] || barColors[1]; }
+      if (under) { under.style.background = barsLeft > 1 ? barColors[barsLeft - 1] : 'transparent'; }
+      document.getElementById('bossArmorFill').style.width = `${boss.maxArmor > 0 ? Math.max(0, (boss.armor / boss.maxArmor) * 100) : 0}%`;
+    } else bossHud.classList.remove('active');
+  }
+
+  const cw = document.getElementById('comboWrap');
+  if (cw) {
+    cw.classList.toggle('active', G.combo >= 2);
+    const rk = getComboRankInfo(G.combo);
+    const cr = document.getElementById('comboRank'), cc = document.getElementById('comboCount');
+    if (cr) { cr.textContent = rk.rank; cr.style.color = rk.color; }
+    if (cc) cc.textContent = `${G.combo} HIT!`;
+  }
+
+  const ab = document.getElementById('affixBadge');
+  if (ab) { ab.classList.toggle('active', !!G.activeAffix); if (G.activeAffix) ab.textContent = `🌀 詞綴：${G.activeAffix.name}`; }
+  const lb = document.getElementById('legendaryBadge');
+  if (lb) { lb.classList.toggle('active', !!p.legendary); if (p.legendary) lb.textContent = `👑 ${p.legendary.name}：${p.legendaryTimer.toFixed(1)}s`; }
+  const fb = document.getElementById('feverBadge'), fBorder = document.getElementById('feverBorder');
+  if (fb) { fb.classList.toggle('active', G.feverTimer > 0); if (G.feverTimer > 0) fb.textContent = `🔥 嗜血狂熱：${G.feverTimer.toFixed(1)}s`; }
+  if (fBorder) fBorder.classList.toggle('active', G.feverTimer > 0);
+  const bb = document.getElementById('bountyBadge');
+  if (bb) { bb.classList.toggle('active', G.bountyActive); if (G.bountyActive) bb.textContent = `🎯 懸賞領主限時：${Math.max(0, G.bountyTimer).toFixed(1)}s`; }
+
+  const go = document.getElementById('goArrow');
+  if (go) go.classList.toggle('active', !G.waveLocked && !G.bossSpawned && G.state === 'playing' && G.mode === 'campaign');
+}
+
+// ================= 大廳 UI 渲染 =================
+function renderLobby() {
+  document.getElementById('lobbyHonor').textContent = saveData.honor;
+  document.getElementById('lobbyBestCombo').textContent = saveData.bestCombo;
+  document.getElementById('btnPickMain').classList.toggle('btn-primary', G.pickMode === 'main');
+  document.getElementById('btnPickPartner').classList.toggle('btn-primary', G.pickMode === 'partner');
+
+  const hg = document.getElementById('heroGrid');
+  hg.innerHTML = '';
+  HEROES.forEach(h => {
+    const isMain = (saveData.selectedHero === h.id);
+    const isPartner = (saveData.partnerHero === h.id);
+    const card = document.createElement('div');
+    card.className = 'hero-card' + (isMain ? ' selected' : (isPartner ? ' partner' : ''));
+    const hasPort = !!(h.portrait && window.GAME_ASSETS && window.GAME_ASSETS[h.portrait]);
+    const imgSrc = hasPort ? window.GAME_ASSETS[h.portrait] : (window.GAME_ASSETS && window.GAME_ASSETS[h.id + '_idle'] || '');
+    const badge = isMain ? '<span class="hero-badge">主戰</span>' : (isPartner ? '<span class="hero-badge ally-b">援護</span>' : '');
+    card.innerHTML = `
+      ${badge}
+      <div class="hero-portrait-wrap" style="border-color:${h.color};">
+        <img src="${imgSrc}" class="${hasPort ? '' : 'sprite-crop'}" alt="${h.name}">
+      </div>
+      <div class="hero-name" style="color:${h.color};">${h.name}</div>
+      <div class="hero-role">${h.title}</div>
+      <div class="hero-stats">HP ${h.hp}｜ATK ${h.atk}｜${h.isRanged ? '遠程' : '近戰'}｜⭐Lv.${getHeroMasteryLv(h.id)}</div>
+    `;
+    card.addEventListener('click', () => {
+      if (G.pickMode === 'main') {
+        if (saveData.partnerHero === h.id) saveData.partnerHero = saveData.selectedHero;
+        saveData.selectedHero = h.id;
+      } else {
+        if (saveData.selectedHero === h.id) saveData.selectedHero = saveData.partnerHero;
+        saveData.partnerHero = h.id;
+      }
+      persistSave();
+      if (NET.role === 'client' && NET.connected) {
+        NET.send({ type: 'hello', hero: saveData.selectedHero });
+      }
+      audio.playSfx('sfx_reload_mag');
+      renderLobby();
+    });
+    hg.appendChild(card);
+  });
+
+  const curH = HEROES.find(h => h.id === saveData.selectedHero) || HEROES[0];
+  const curP = HEROES.find(h => h.id === saveData.partnerHero) || HEROES[1];
+  const syn = getSynergy(curH, curP);
+  document.getElementById('heroDetailBar').innerHTML = `
+    <div>
+      <b style="color:${curH.color};font-size:13px;">主戰：${curH.name}</b> ＋ <b style="color:#da77f2;font-size:13px;">援護：${curP.name}</b>
+      <span style="font-size:12px;color:#69db7c;margin-left:8px;">✨【${syn.name}】${syn.desc}</span>
+      <div style="font-size:11px;color:var(--muted);margin-top:2px;">🛡️ 被動【${curH.passiveName}】：${curH.passiveDesc} ｜ ✨ 戰技【${curH.skillName}】｜ 🔥 無雙【${curH.ultName}】</div>
+    </div>
+  `;
+
+  // 傳說飾品列（遊戲性 #12）
+  const tb = document.getElementById('trinketBar');
+  tb.innerHTML = '<div style="font-size:12px;font-weight:900;color:var(--gold);">💍 傳說飾品：</div><div class="trinket-row" id="trinketBtns"></div>';
+  const trRow = tb.querySelector('#trinketBtns') || tb;
+  TRINKETS.forEach(tr => {
+    const b = document.createElement('button');
+    b.className = 'btn btn-sm' + (saveData.selectedTrinket === tr.id ? ' btn-primary' : '');
+    b.textContent = `${tr.name}（${tr.desc}）`;
+    b.addEventListener('click', () => { saveData.selectedTrinket = tr.id; persistSave(); renderLobby(); });
+    trRow.appendChild(b);
+  });
+
+  const sg = document.getElementById('stageGrid');
+  sg.innerHTML = '';
+  STAGES.forEach(st => {
+    const c = document.createElement('div');
+    const stars = saveData.stars[st.id] || 0;
+    const starStr = stars > 0 ? '★'.repeat(stars) + '☆'.repeat(3 - stars) : '';
+    c.className = 'stage-card' + (saveData.selectedStage === st.id ? ' selected' : '');
+    c.innerHTML = `
+      <div class="stage-num"><span>第 ${st.id} 關</span><span style="color:#ffe066;">${starStr}</span></div>
+      <div class="stage-title">${st.name}</div>
+      <div class="stage-boss">${st.boss ? '💀 ' : '⚔️ '}${st.bossName}</div>
+    `;
+    c.addEventListener('click', () => { saveData.selectedStage = st.id; G.mode = 'campaign'; persistSave(); if (st.id >= 11 && typeof ASSETS_LOADER !== 'undefined') ASSETS_LOADER.loadTier1B(true); renderLobby(); });
+    sg.appendChild(c);
+  });
+
+  document.querySelectorAll('.diff-btn').forEach(b => b.classList.toggle('btn-primary', b.getAttribute('data-diff') === saveData.difficulty));
+  const btnAff = document.getElementById('btnToggleAffix');
+  btnAff.classList.toggle('on', saveData.affixEnabled);
+  btnAff.textContent = saveData.affixEnabled ? '🌀 大秘境詞綴：開' : '🌀 大秘境詞綴：關';
+  document.getElementById('btnModeCampaign').classList.toggle('btn-primary', G.mode === 'campaign');
+  document.getElementById('btnModeBossRush').classList.toggle('btn-primary', G.mode === 'bossrush');
+  document.getElementById('btnModeEndless').classList.toggle('btn-primary', G.mode === 'endless');
+
+  const tg = document.getElementById('talentGrid');
+  tg.innerHTML = '';
+  TALENTS.forEach(t => {
+    const lv = saveData.talents[t.id] || 0, cost = t.baseCost + lv * 90, maxed = lv >= t.max;
+    const card = document.createElement('div');
+    card.className = 'talent-card';
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;font-weight:900;color:var(--gold);"><span>${t.name}</span><span>Lv.${lv}/${t.max}</span></div>
+      <div style="font-size:12px;color:var(--muted);">${t.desc}</div>
+      <button class="btn btn-sm ${(!maxed && saveData.honor >= cost) ? 'btn-primary' : ''}" ${maxed || saveData.honor < cost ? 'disabled' : ''}>
+        ${maxed ? '已達滿級' : `升級（消耗 ${cost} 軍功）`}
+      </button>
+    `;
+    card.querySelector('button').addEventListener('click', () => {
+      if (lv >= t.max || saveData.honor < cost) return;
+      saveData.honor -= cost; saveData.talents[t.id] = lv + 1; persistSave();
+      audio.playSfx('sfx_loot_levelup'); renderLobby();
+    });
+    tg.appendChild(card);
+  });
+
+  const curSt = STAGES.find(s => s.id === saveData.selectedStage) || STAGES[0];
+  document.getElementById('selectedSummary').textContent =
+    G.mode === 'bossrush' ? `${curH.name}｜Boss Rush` : (G.mode === 'endless' ? `${curH.name}｜無盡潮水` : `${curH.name}｜第 ${curSt.id} 關・${curSt.name}`);
+}
+
+function startGame(keepCurrentStage) {
+  if (NET.role === 'client' && NET.connected) {
+    showToast('已加入雙人房間，請等待房主 P1 點擊「開始出征」！');
+    return;
+  }
+  resetInputs();
+  if (!keepCurrentStage) {
+    G.stageIdx = Math.max(0, saveData.selectedStage - 1);
+    G.bossRushIdx = 0;
+    G.endlessWave = 1;
+  }
+  G.combo = 0;
+  G.comboTimer = 0;
+  G.multiKill = 0;
+  G.multiKillTimer = 0;
+  G.feverTimer = 0;
+  G.kills = 0;
+  G.maxComboRun = 0;
+  G.earnedHonor = 0;
+  G.gold = 0;
+  G.nextStageGear = [];
+  G.activeStageGear = [];
+  G.totalDamage = 0;
+  G.runSeconds = 0;
+  G.armorBreaks = 0;
+  G.perfectCount = 0;
+  G.achievements = {};
+  resetBuffs();
+  document.getElementById('lobbyScreen').classList.remove('active');
+  document.getElementById('resultModal').classList.remove('active');
+  document.getElementById('pauseModal').classList.remove('active');
+  document.getElementById('battleHud').classList.add('active');
+  document.getElementById('touchControls').classList.add('active');
+  G.state = 'playing';
+  initStage(false);
+  if (NET.role === 'host' && NET.connected) {
+    NET.send({ type: 'start', stageIdx: G.stageIdx, mode: G.mode });
+  }
+}
+
+function retryCurrentStage() {
+  startGame(true);
+}
+
+function returnToLobby(fromRemote) {
+  resetInputs();
+  if (typeof clearRunCheckpoint === 'function') clearRunCheckpoint();
+  if (fromRemote !== true && NET.role === 'host' && NET.connected) {
+    NET.send({ type: 'lobby' });
+  }
+  G.combo = 0; G.comboTimer = 0; G.multiKill = 0; G.multiKillTimer = 0; G.feverTimer = 0;
+  G.state = 'lobby';
+  document.getElementById('battleHud').classList.remove('active');
+  document.getElementById('touchControls').classList.remove('active');
+  document.getElementById('pauseModal').classList.remove('active');
+  document.getElementById('resultModal').classList.remove('active');
+  document.getElementById('rogueModal').classList.remove('active');
+  document.getElementById('prepModal').classList.remove('active');
+  document.getElementById('lobbyScreen').classList.add('active');
+  audio.playLobbyBgm();
+  renderLobby();
+}
+
+function togglePause() {
+  if (G.state === 'playing') {
+    resetInputs();
+    G.state = 'paused';
+    const dps = Math.round(G.totalDamage / Math.max(1, G.runSeconds));
+    const box = document.getElementById('pauseDpsBox');
+    if (box) box.textContent = `📊 本場 DPS：${dps.toLocaleString()}｜總傷害：${G.totalDamage.toLocaleString()}｜破甲：${G.armorBreaks}｜彈反/閃避：${G.perfectCount}`;
+    document.getElementById('pauseModal').classList.add('active');
+    if (NET.role === 'host' && NET.connected) NET.send({ type: 'pause', paused: true });
+  } else if (G.state === 'paused') {
+    G.state = 'playing';
+    document.getElementById('pauseModal').classList.remove('active');
+    if (NET.role === 'host' && NET.connected) NET.send({ type: 'pause', paused: false });
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-tab');
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + target));
+    });
+  });
+  document.querySelectorAll('.diff-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const d = btn.getAttribute('data-diff');
+      if (DIFFICULTIES[d]) { saveData.difficulty = d; persistSave(); renderLobby(); }
+    });
+  });
+  document.getElementById('btnPickMain').addEventListener('click', () => { G.pickMode = 'main'; renderLobby(); });
+  document.getElementById('btnPickPartner').addEventListener('click', () => { G.pickMode = 'partner'; renderLobby(); });
+  document.getElementById('btnToggleAffix').addEventListener('click', () => { saveData.affixEnabled = !saveData.affixEnabled; persistSave(); renderLobby(); });
+  document.getElementById('btnModeCampaign').addEventListener('click', () => { G.mode = 'campaign'; renderLobby(); });
+  document.getElementById('btnModeBossRush').addEventListener('click', () => { G.mode = 'bossrush'; if (typeof ASSETS_LOADER !== 'undefined') ASSETS_LOADER.loadTier1B(true); renderLobby(); });
+  document.getElementById('btnModeEndless').addEventListener('click', () => { G.mode = 'endless'; renderLobby(); });
+
+  const btnQaBoss = document.getElementById('btnQaBoss');
+  btnQaBoss.addEventListener('click', () => { G.qaBossJump = !G.qaBossJump; btnQaBoss.classList.toggle('on', G.qaBossJump); btnQaBoss.textContent = G.qaBossJump ? '⚡ 滿怒直達魔王：開' : '⚡ 滿怒直達魔王'; });
+  const btnQaGod = document.getElementById('btnQaGod');
+  btnQaGod.addEventListener('click', () => { G.qaGod = !G.qaGod; btnQaGod.classList.toggle('on', G.qaGod); btnQaGod.textContent = G.qaGod ? '🛡️ 無敵測試：開' : '🛡️ 無敵測試：關'; });
+  const btnQaSpeed = document.getElementById('btnQaSpeed');
+  btnQaSpeed.addEventListener('click', () => { G.qaSpeed = !G.qaSpeed; btnQaSpeed.classList.toggle('on', G.qaSpeed); btnQaSpeed.textContent = G.qaSpeed ? '⏩ 1.5x 加速：開' : '⏩ 1.5x 加速：關'; });
+
+  document.getElementById('btnStartGame').addEventListener('click', () => startGame(false));
+  document.getElementById('btnBgmNextLobby').addEventListener('click', () => audio.nextJukebox());
+  document.getElementById('btnBgmNextBattle').addEventListener('click', () => audio.nextJukebox());
+  document.getElementById('btnMuteLobby').addEventListener('click', () => audio.toggleMute());
+  document.getElementById('btnMuteBattle').addEventListener('click', () => audio.toggleMute());
+  document.getElementById('btnPause').addEventListener('click', togglePause);
+  document.getElementById('btnResume').addEventListener('click', togglePause);
+  document.getElementById('btnBackLobby').addEventListener('click', returnToLobby);
+  document.getElementById('btnRogueConfirm').addEventListener('click', confirmRogueAndAdvance);
+  document.getElementById('btnPrepLaunch').addEventListener('click', launchNextStageFromPrep);
+  document.getElementById('btnRogueSkipPrep').addEventListener('click', () => {
+    document.getElementById('rogueModal').classList.remove('active');
+    G.gold += Math.round(140 * getComboRankInfo(G.maxComboRun).honorMul);
+    openPrepCamp();
+  });
+  document.getElementById('btnPrepToLobby').addEventListener('click', () => {
+    returnToLobby();
+    showToast('🏰 已帶回軍功並進入主整備大廳！下一關已解鎖就緒');
+  });
+
+  document.getElementById('btnPauseBoss').addEventListener('click', () => {
+    togglePause();
+    if (G.mode === 'endless') { showToast('⚠️ 無盡模式每 3 波自動降臨魔王'); return; }
+    if (G.bossSpawned && G.enemies.some(e => e.kind === 'boss' && !e.dead)) { showToast('⚠️ 魔王已在場上！'); return; }
+    jumpDirectToBoss();
+  });
+  document.getElementById('btnPauseNext').addEventListener('click', () => {
+    togglePause();
+    if (G.mode === 'bossrush' && G.bossRushIdx < G.bossRushList.length - 1) { G.bossRushIdx++; initStage(true); }
+    else if (G.mode === 'campaign' && G.stageIdx < STAGES.length - 1) { G.stageIdx++; initStage(true); }
+    else { showToast('⚠️ 已達最後一關或無盡模式無法跳關'); }
+  });
+  document.getElementById('btnPauseGod').addEventListener('click', () => { G.qaGod = !G.qaGod; showToast(G.qaGod ? '🛡️ 無敵測試已開啟' : '🛡️ 無敵測試已關閉'); });
+  document.getElementById('btnStance').addEventListener('click', toggleStance);
+  document.getElementById('btnTaunt').addEventListener('click', triggerTaunt);
+  document.getElementById('btnMerchantBuy').addEventListener('click', confirmMerchantBuy);
+  document.getElementById('btnMerchantSkip').addEventListener('click', skipMerchant);
+  document.getElementById('btnPauseUnstuck').addEventListener('click', () => { togglePause(); rescueStuckEnemies(); });
+  document.getElementById('btnPauseHeal').addEventListener('click', () => {
+    if (G.player) { G.player.hp = G.player.maxHp; G.player.mp = G.player.maxMp; G.player.rage = G.player.maxRage; updateHudDom(true); showToast('🍖 已補滿血魔與無雙！'); }
+  });
+
+  document.getElementById('btnRetryStage').addEventListener('click', retryCurrentStage);
+  document.getElementById('btnResultLobby').addEventListener('click', returnToLobby);
+  const btnHost = document.getElementById('btnHostCreate');
+  if (btnHost) btnHost.addEventListener('click', () => NET.hostRoom());
+  const btnCopy = document.getElementById('btnCopyRoom');
+  if (btnCopy) btnCopy.addEventListener('click', () => {
+    if (!NET.roomCode) return;
+    const inviteUrl = (typeof buildRoomInviteUrl === 'function') ? buildRoomInviteUrl(NET.roomCode) : NET.roomCode;
+    copyTextSafe(inviteUrl);
+    showToast(`📋 已複製雙人邀請連結（房號 ${NET.roomCode}）！`);
+  });
+  const bTabDir = document.getElementById('netTabDirectBtn');
+  if (bTabDir) bTabDir.addEventListener('click', () => switchCoopTab('direct'));
+  const bTabRm = document.getElementById('netTabRoomBtn');
+  if (bTabRm) bTabRm.addEventListener('click', () => switchCoopTab('room'));
+  const btnRtcOffer = document.getElementById('btnRtcCreateOffer');
+  if (btnRtcOffer) btnRtcOffer.addEventListener('click', () => NET.rtcCreateOffer());
+  const btnRtcCopyOffer = document.getElementById('btnRtcCopyOffer');
+  if (btnRtcCopyOffer) btnRtcCopyOffer.addEventListener('click', () => {
+    const ta = document.getElementById('rtcOfferOut');
+    if (ta && ta.value) { copyTextSafe(ta.value); showToast('📋 已複製邀請碼！快傳給隊友貼上！'); }
+    else showToast('請先按「1. 產生邀請碼」');
+  });
+  const btnRtcCopyAnswer = document.getElementById('btnRtcCopyAnswer');
+  if (btnRtcCopyAnswer) btnRtcCopyAnswer.addEventListener('click', () => {
+    const ta = document.getElementById('rtcAnswerOut');
+    if (ta && ta.value) { copyTextSafe(ta.value); showToast('📋 已複製回應碼！快傳回給房主！'); }
+    else showToast('請先產生回應碼');
+  });
+  const btnRtcAccOffer = document.getElementById('btnRtcAcceptOffer');
+  if (btnRtcAccOffer) btnRtcAccOffer.addEventListener('click', () => {
+    const ta = document.getElementById('rtcOfferIn');
+    NET.rtcAcceptOffer(ta ? ta.value : '');
+  });
+  const btnRtcAccAns = document.getElementById('btnRtcAcceptAnswer');
+  if (btnRtcAccAns) btnRtcAccAns.addEventListener('click', () => {
+    const ta = document.getElementById('rtcAnswerIn');
+    NET.rtcAcceptAnswer(ta ? ta.value : '');
+  });
+  const btnJoin = document.getElementById('btnJoinRoom');
+  if (btnJoin) btnJoin.addEventListener('click', () => {
+    const inp = document.getElementById('inputJoinCode');
+    NET.joinRoom(inp ? inp.value : '');
+  });
+  const btnLeave = document.getElementById('btnLeaveCoop');
+  if (btnLeave) btnLeave.addEventListener('click', () => NET.disconnect());
+  const btnAiCoop = document.getElementById('btnAiCoopToggle');
+  if (btnAiCoop) btnAiCoop.addEventListener('click', () => {
+    G.aiCoopSim = !G.aiCoopSim;
+    btnAiCoop.classList.toggle('on', G.aiCoopSim);
+    btnAiCoop.textContent = G.aiCoopSim ? '🤖 單人模擬雙打（AI 隊友常駐＋3.5× 雙打難度）：開' : '🤖 單人模擬雙打（AI 隊友常駐＋3.5× 雙打難度）：關';
+    showToast(G.aiCoopSim ? '🤖 已啟用 AI 雙打模式（3.5× 難度倍增）！' : '已切回單人模式');
+    renderLobby();
+  });
+  setupTouchControls();
+  const btnLocalTab = document.getElementById('btnLocalTabCoop');
+  if (btnLocalTab) btnLocalTab.addEventListener('click', () => NET.startLocalTabCoop());
+  const btnFsL = document.getElementById('btnFullscreenLobby');
+  const btnFsB = document.getElementById('btnFullscreenBattle');
+  if (btnFsL) btnFsL.addEventListener('click', toggleFullscreen);
+  if (btnFsB) btnFsB.addEventListener('click', toggleFullscreen);
+  const btnShare = document.getElementById('btnShareGuide');
+  const shareModal = document.getElementById('shareModal');
+  const btnCloseShare = document.getElementById('btnCloseShareModal');
+  const btnCopyShare = document.getElementById('btnCopyShareUrl');
+  if (btnShare && shareModal) btnShare.addEventListener('click', () => shareModal.classList.add('active'));
+  if (btnCloseShare && shareModal) btnCloseShare.addEventListener('click', () => shareModal.classList.remove('active'));
+  if (btnCopyShare) {
+    btnCopyShare.addEventListener('click', () => {
+      const href = (typeof location !== 'undefined' && location.href && /^https?:/i.test(location.href))
+        ? (location.href.includes('openExternalBrowser=1') ? location.href : location.href + (location.href.includes('?') ? '&' : '?') + 'openExternalBrowser=1')
+        : 'https://deathknight12344-collab.github.io/wow-azeroth-warriors/?openExternalBrowser=1';
+      copyTextSafe(href);
+      showToast('📋 已複製 LINE 外部瀏覽器分享連結！');
+    });
+  }
+  const btnResume = document.getElementById('btnResumeRun');
+  const btnDiscard = document.getElementById('btnDiscardRun');
+  if (btnResume) btnResume.addEventListener('click', () => restoreRunCheckpoint());
+  if (btnDiscard) btnDiscard.addEventListener('click', () => { clearRunCheckpoint(); updateResumeBanner(); showToast('已清除中斷存檔'); });
+  const btnInviteJoin = document.getElementById('btnInviteOneClickJoin');
+  const btnInviteClose = document.getElementById('btnInviteModalClose');
+  const inviteModal = document.getElementById('roomInviteModal');
+  if (btnInviteJoin) {
+    btnInviteJoin.addEventListener('click', () => {
+      if (inviteModal) inviteModal.classList.remove('active');
+      audio.unlock();
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === 'coop'));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-coop'));
+      switchCoopTab('room');
+      const inp = document.getElementById('inputJoinCode');
+      const code = inp ? inp.value : '';
+      if (code) NET.joinRoom(code);
+    });
+  }
+  if (btnInviteClose) {
+    btnInviteClose.addEventListener('click', () => {
+      if (inviteModal) inviteModal.classList.remove('active');
+    });
+  }
+}
+
+
+function updateFullscreenButtons() {
+  const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement);
+  const bL = document.getElementById('btnFullscreenLobby');
+  const bB = document.getElementById('btnFullscreenBattle');
+  if (bL) bL.textContent = isFs ? '🗗 退出全螢幕' : '⛶ 全螢幕';
+  if (bB) bB.textContent = isFs ? '🗗' : '⛶';
+}
+
+async function toggleFullscreen() {
+  const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement);
+  try {
+    if (!isFs) {
+      const el = document.documentElement;
+      const req = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen;
+      if (req) {
+        await req.call(el);
+        if (screen && screen.orientation && screen.orientation.lock) {
+          screen.orientation.lock('landscape').catch(() => {});
+        }
+        updateFullscreenButtons();
+        showToast('⛶ 已進入全螢幕橫屏模式！');
+        return;
+      }
+    } else {
+      const ex = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
+      if (ex) {
+        await ex.call(document);
+        updateFullscreenButtons();
+        return;
+      }
+    }
+  } catch (e) {}
+  showToast('📱 此瀏覽器限制全螢幕：iPhone 請點「分享 → 加入主畫面」；LINE 請點右上「以外部瀏覽器開啟」！');
+}
+
+
+function updateResumeBanner() {
+  const banner = document.getElementById('resumeBanner');
+  const txt = document.getElementById('resumeBannerText');
+  if (!banner) return;
+  const ck = loadRunCheckpoint();
+  if (ck) {
+    const st = STAGES[Math.min(STAGES.length - 1, Math.max(0, ck.stageIdx || 0))];
+    if (txt) txt.textContent = `⚡ 偵測到中斷戰局：第 ${st.id} 關・${st.name}（區域 ${Math.min(8, (ck.waveIndex || 0) + 1)}/8｜擊殺 ${ck.kills || 0}），點擊無縫接關！`;
+    banner.classList.add('active');
+  } else {
+    banner.classList.remove('active');
+  }
+}
+
+
+// ================= v2.0 兩段式啟動流程與全域驗收介面 =================
+async function bootApp() {
+  loadSave();
+  bindEvents();
+
+  const loadScreen = document.getElementById('assetLoadingScreen');
+  const barFill = document.getElementById('loadingBarFill');
+  const statusTxt = document.getElementById('loadingStatusText');
+  const detailTxt = document.getElementById('loadingDetailText');
+
+  if (typeof ASSETS_LOADER !== 'undefined' && typeof ASSETS_LOADER.loadTier0 === 'function') {
+    await ASSETS_LOADER.loadTier0((done, total, pack) => {
+      const pct = total > 0 ? Math.round((done / total) * 100) : 100;
+      if (barFill) barFill.style.width = pct + '%';
+      if (statusTxt) statusTxt.textContent = '正在載入艾澤拉斯核心素材… ' + pct + '%';
+      if (detailTxt && pack) {
+        detailTxt.textContent = '已就緒 ' + done + '/' + total + '｜' + pack.id + ' ' + pack.label;
+      }
+    });
+  }
+
+  if (loadScreen) loadScreen.classList.remove('active');
+  const lobby = document.getElementById('lobbyScreen');
+  if (lobby && G.state === 'lobby') lobby.classList.add('active');
+
+  renderLobby();
+  updateResumeBanner();
+
+  // Tier 1A 大廳背景靜默預載
+  if (typeof ASSETS_LOADER !== 'undefined' && typeof ASSETS_LOADER.loadTier1A === 'function') {
+    ASSETS_LOADER.loadTier1A().then(() => {
+      if (G.state === 'lobby') renderLobby();
+    }).catch(() => {});
+  }
+
+  // LINE 一鍵直連入房 ?room=XXXX 偵測
+  if (typeof NET !== 'undefined' && typeof NET.checkUrlRoomParam === 'function') {
+    NET.checkUrlRoomParam();
+  }
+
+  // 啟動大廳真實雙曲輪播（自動處理瀏覽器自動播放限制）
+  if (typeof audio !== 'undefined' && typeof audio.playLobbyBgm === 'function') {
+    audio.playLobbyBgm();
+  }
+
+  const _bootCk = loadRunCheckpoint();
+  if (_bootCk && _bootCk.autoResume && (Date.now() - _bootCk.ts) <= 8000) {
+    restoreRunCheckpoint();
+  }
+  if (typeof rafId !== 'undefined' && rafId) cancelAnimationFrame(rafId);
+  if (typeof requestAnimationFrame === 'function' && typeof loop === 'function') {
+    rafId = requestAnimationFrame(loop);
+  }
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('load', () => { bootApp(); });
+}
+
+if (typeof window !== 'undefined') {
+  window.__WOW_ARCADE__ = {
+    BUILD_VERSION, ASSET_VER, ASSETS_BASE, ASSET_TIERS, BGM_MP3_MAP, ASSETS_LOADER,
+    HEROES, STAGES, ROGUE_POOL, NET, switchCoopTab, buildRoomInviteUrl,
+    damageEnemy, CUSTOM_WOW_TRACKS, JUKEBOX_IDS, REAL_JUKEBOX_IDS, LOBBY_BGM_KEYS,
+    G, saveData, startGame, retryCurrentStage, returnToLobby, spawnWave, spawnEndlessWave,
+    triggerPlayerAction, triggerAllyStrike, jumpDirectToBoss, executePlayerStrike,
+    onStageCleared, openRogueModal, renderRogueModal, confirmRogueAndAdvance,
+    openPrepCamp, buyPrepItem, launchNextStageFromPrep, SHOP_WEAPONS, SHOP_SKILLS,
+    openMerchantModal, confirmMerchantBuy, skipMerchant,
+    toggleStance, triggerTaunt, rescueStuckEnemies, resetInputs, audio,
+    WAVE_TRIGGERS, SKILL_CDS, getCoopScale, triggerHeroAction, updateAiCoopBuddy,
+    renderLobby, update, render, updateHudDom, bootApp,
+    RUN_CKPT_KEY, saveRunCheckpoint, loadRunCheckpoint, clearRunCheckpoint, restoreRunCheckpoint
+  };
+}

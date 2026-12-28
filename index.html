@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0a0c12">
+<link rel="manifest" href="manifest.json">
+<title>魔獸經典團本：艾澤拉斯無雙 v2.0</title>
+<link rel="stylesheet" href="css/style.css">
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+<script>window.addEventListener("load",function(){if(typeof window.Peer==="undefined"){var _ps=document.createElement("script");_ps.src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js";document.head.appendChild(_ps);}});</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="gameCanvas" width="1280" height="720"></canvas>
+</div>
+<div id="buildWatermark">BUILD v2.0</div>
+<div id="portraitNotice">建議橫持手機／平板享受最佳 2.5D 街機無雙體驗</div>
+<div id="toastMsg"></div>
+
+<!-- v2.0 TIER 0 ASSET LOADING OVERLAY -->
+<div id="assetLoadingScreen" class="screen-overlay active">
+  <div class="loading-box">
+    <div class="loading-title">⚔️ 艾澤拉斯無雙 v2.0</div>
+    <div id="loadingStatusText">正在載入艾澤拉斯核心素材…</div>
+    <div class="loading-bar-track"><div id="loadingBarFill"></div></div>
+    <div id="loadingDetailText">準備連線至遠端共用素材庫 (v2.0.0)</div>
+  </div>
+</div>
+
+<!-- LOBBY OVERLAY -->
+<div id="lobbyScreen" class="screen-overlay active">
+  <div class="lobby-header">
+    <div>
+      <div class="game-title">⚔️ 魔獸經典團本：艾澤拉斯無雙 v2.0</div>
+      <div class="game-sub">7200px 8 波史詩長廊 × 8 首真實交響配樂 × LINE 一鍵直連入房 × PWA 橫屏支援 × 四段冷卻武技</div>
+    </div>
+    <div class="header-right">
+      <div class="honor-pill">🏅 軍功：<span id="lobbyHonor">0</span>｜🏆 最高連擊：<span id="lobbyBestCombo">0</span></div>
+      <button id="btnFullscreenLobby" class="btn btn-sm" title="全螢幕＋橫屏鎖定">⛶ 全螢幕</button>
+      <button id="btnShareGuide" class="btn btn-sm" title="如何用 LINE 分享給朋友玩">📤 分享教學</button>
+      <button id="btnBgmNextLobby" class="btn btn-sm">🎵 切歌</button>
+      <button id="btnMuteLobby" class="btn btn-sm">🔊 音效開</button>
+    </div>
+  </div>
+  <div id="resumeBanner">
+    <div id="resumeBannerText">⚡ 偵測到先前中斷的戰局（轉向／切頁自動存檔），可一鍵無縫接關！</div>
+    <div style="display:flex;gap:6px;">
+      <button id="btnResumeRun" class="btn btn-sm btn-primary">▶ 立即繼續戰局</button>
+      <button id="btnDiscardRun" class="btn btn-sm btn-danger">捨棄</button>
+    </div>
+  </div>
+
+  <div class="tab-bar">
+    <button class="tab-btn active" data-tab="heroes">① 主戰英雄＋援護搭檔＆飾品</button>
+    <button class="tab-btn" data-tab="stages">② 20 關長廊團本／無盡／Boss Rush</button>
+    <button class="tab-btn" data-tab="coop">③ 👥 雙人連線合作 (3.5×)</button>
+    <button class="tab-btn" data-tab="talents">④ 軍功永久天賦</button>
+  </div>
+
+  <div id="tab-heroes" class="tab-panel active">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+      <div style="font-size:11px;color:var(--muted);">點擊英雄卡片切換主戰／援護搭檔，搭配不同陣營觸發專屬【雙英雄羈絆加成】</div>
+      <div style="display:flex;gap:6px;">
+        <button id="btnPickMain" class="btn btn-sm btn-primary">⚔️ 設定主戰英雄</button>
+        <button id="btnPickPartner" class="btn btn-sm">🤝 設定援護搭檔</button>
+      </div>
+    </div>
+    <div id="heroGrid" class="hero-grid"></div>
+    <div id="heroDetailBar" class="hero-detail-bar"></div>
+    <div id="trinketBar" class="hero-detail-bar"></div>
+  </div>
+
+  <div id="tab-stages" class="tab-panel">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+        <span style="font-size:12px;color:var(--muted);">難度：</span>
+        <button class="btn btn-sm diff-btn btn-primary" data-diff="normal">普通</button>
+        <button class="btn btn-sm diff-btn" data-diff="heroic">英雄 (1.4×)</button>
+        <button class="btn btn-sm diff-btn" data-diff="mythic">史詩傳奇 (1.9×)</button>
+        <button id="btnToggleAffix" class="toggle-chip">🌀 大秘境詞綴：開</button>
+      </div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;">
+        <button id="btnModeCampaign" class="btn btn-sm btn-primary">🏰 20 關長廊</button>
+        <button id="btnModeBossRush" class="btn btn-sm">💀 Boss Rush</button>
+        <button id="btnModeEndless" class="btn btn-sm">🌀 無盡潮水</button>
+      </div>
+    </div>
+    <div id="stageGrid" class="stage-grid"></div>
+  </div>
+
+  <div id="tab-coop" class="tab-panel">
+    <div style="background:rgba(43,138,62,0.22);border:1px solid #8ce99a;border-radius:10px;padding:8px 12px;font-size:12px;line-height:1.5;">
+      <b style="color:#8ce99a;">👥 SCP 射擊同款・雙軌雙機連線（綜合 3.5× 雙打挑戰）：</b>
+      小兵怪海 <b>2.2× 數量 × 1.5× 血量</b>、魔王 <b>3.0× 血量 × 2.4× 護甲</b>，隊友倒地靠近 <b>1.8 秒拉起復活</b>，全隊軍功 +50%！
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button id="netTabDirectBtn" class="btn btn-sm btn-primary" style="flex:1;">📋 零伺服器直連碼（推薦・免中繼伺服器 100% 直連）</button>
+      <button id="netTabRoomBtn" class="btn btn-sm" style="flex:1;">📡 4 碼數字房號（PeerJS 快速配對）</button>
+    </div>
+
+    <!-- Track 1: Zero-Server Direct WebRTC (Exact SITE-19 v8.6 Flow) -->
+    <div id="netDirectPanel" class="coop-box">
+      <div class="coop-card">
+        <div style="font-weight:900;color:var(--gold);font-size:13px;">👑 房主 P1（建立連線）</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btnRtcCreateOffer" class="btn btn-sm btn-coop">1. 產生邀請碼（自動複製）</button>
+          <button id="btnRtcCopyOffer" class="btn btn-sm">📋 複製邀請碼</button>
+        </div>
+        <textarea id="rtcOfferOut" rows="2" readonly placeholder="點上方按鈕產生 WOWO- 邀請碼，透過 LINE 傳給隊友..." style="width:100%;background:#0a0e18;border:1px solid rgba(245,204,108,0.4);border-radius:6px;color:#ffe066;font-size:11px;padding:6px;resize:none;user-select:text;-webkit-user-select:text;"></textarea>
+        <div style="font-size:11px;color:var(--muted);font-weight:700;">收到隊友的 WOWA- 回應碼後貼入下方：</div>
+        <textarea id="rtcAnswerIn" rows="2" placeholder="貼上隊友回傳的 WOWA- 回應碼..." style="width:100%;background:#0a0e18;border:1px solid rgba(255,255,255,0.22);border-radius:6px;color:#fff;font-size:11px;padding:6px;resize:none;user-select:text;-webkit-user-select:text;"></textarea>
+        <button id="btnRtcAcceptAnswer" class="btn btn-sm btn-primary">3. 完成配對並建立直連</button>
+      </div>
+      <div class="coop-card">
+        <div style="font-weight:900;color:#74c0fc;font-size:13px;">🔗 隊友 P2（加入連線）</div>
+        <div style="font-size:11px;color:var(--muted);font-weight:700;">貼上房主傳來的 WOWO- 邀請碼：</div>
+        <textarea id="rtcOfferIn" rows="2" placeholder="貼上房主的 WOWO- 邀請碼..." style="width:100%;background:#0a0e18;border:1px solid rgba(255,255,255,0.22);border-radius:6px;color:#fff;font-size:11px;padding:6px;resize:none;user-select:text;-webkit-user-select:text;"></textarea>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btnRtcAcceptOffer" class="btn btn-sm btn-primary">2. 解析並產生回應碼（自動複製）</button>
+          <button id="btnRtcCopyAnswer" class="btn btn-sm">📋 複製回應碼</button>
+        </div>
+        <textarea id="rtcAnswerOut" rows="2" readonly placeholder="產生 WOWA- 回應碼後回傳給房主按「完成配對」即連線成功..." style="width:100%;background:#0a0e18;border:1px solid rgba(116,192,252,0.4);border-radius:6px;color:#74c0fc;font-size:11px;padding:6px;resize:none;user-select:text;-webkit-user-select:text;"></textarea>
+      </div>
+    </div>
+
+    <!-- Track 2: 4-Digit Room Code (PeerJS, Exact SITE-19 v8.6 Flow) -->
+    <div id="netRoomPanel" class="coop-box" style="display:none;">
+      <div class="coop-card">
+        <div style="font-weight:900;color:var(--gold);font-size:14px;">👑 建立房間（當房主 P1）</div>
+        <div style="font-size:12px;color:var(--muted);">透過 PeerJS 產生 4 碼數字房號，讓隊友輸入加入。</div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="btnHostCreate" class="btn btn-coop">📡 建立雙人房間</button>
+          <button id="btnCopyRoom" class="btn btn-sm" disabled>📋 複製邀請連結</button>
+        </div>
+        <div id="hostRoomCode" style="font-size:16px;font-weight:900;color:#ffe066;letter-spacing:2px;">尚未建立房間</div>
+      </div>
+      <div class="coop-card">
+        <div style="font-weight:900;color:#74c0fc;font-size:14px;">🔗 加入房間（當隊友 P2）</div>
+        <div style="font-size:12px;color:var(--muted);">輸入房主提供的 4 碼數字房號即可加入。</div>
+        <input id="inputJoinCode" class="coop-input" placeholder="輸入 4 碼房號，例如 4829" maxlength="6">
+        <div style="display:flex;gap:8px;">
+          <button id="btnJoinRoom" class="btn btn-primary">🔗 加入雙人房間</button>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:rgba(16,22,36,0.9);border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:9px 12px;">
+      <div style="display:flex;flex-direction:column;gap:3px;">
+        <div id="coopStatusText" style="font-size:13px;font-weight:800;color:var(--muted);">目前模式：單人闖關（未連線）</div>
+        <div id="coopNetHint" style="font-size:11px;color:var(--muted);">💡 提示：若兩台手機在不同電信網路 NAT 受限，建議連同一 Wi-Fi 或開手機熱點後使用「零伺服器直連碼」100% 直連。</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <span id="coopPingBadge" style="display:none;font-size:11px;font-weight:800;padding:4px 8px;border-radius:6px;background:rgba(57,230,107,0.18);border:1px solid #69db7c;color:#8ce99a;">📶 已直連</span>
+        <button id="btnLeaveCoop" class="btn btn-sm btn-danger" style="display:none;">斷開連線</button>
+        <button id="btnLocalTabCoop" class="btn btn-sm" title="同瀏覽器開兩個分頁免網路即時連線測試">🧪 本機雙分頁測試</button>
+        <button id="btnAiCoopToggle" class="toggle-chip">🤖 單人模擬雙打（AI 隊友常駐＋3.5× 雙打難度）：關</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-talents" class="tab-panel">
+    <div style="font-size:12px;color:var(--muted);">通關、三星評價、成就、藏寶小鬼、懸賞領主與魔王皆可獲得「艾澤拉斯軍功」，永久強化全英雄屬性</div>
+    <div id="talentGrid" class="talent-grid"></div>
+  </div>
+
+  <div class="lobby-footer">
+    <div class="qa-strip">
+      <button id="btnQaBoss" class="toggle-chip">⚡ 滿怒直達魔王</button>
+      <button id="btnQaGod" class="toggle-chip">🛡️ 無敵測試：關</button>
+      <button id="btnQaSpeed" class="toggle-chip">⏩ 1.5x 加速：關</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <span id="selectedSummary" style="font-size:11px;color:var(--gold);font-weight:800;"></span>
+      <button id="btnStartGame" class="btn btn-primary" style="padding:10px 22px;font-size:15px;">⚔️ 開始出征</button>
+    </div>
+  </div>
+</div>
+
+<!-- BATTLE HUD -->
+<div id="battleHud">
+  <div id="feverBorder"></div>
+  <div class="hud-top">
+    <div class="players-hud-col">
+      <div class="player-hud">
+        <img id="hudAvatar" class="hud-avatar" alt="Hero">
+        <div class="hud-bars">
+          <div class="hud-name-row">
+            <span id="hudHeroName">聖騎士</span>
+            <span id="hudHpText">1000/1000</span>
+          </div>
+          <div class="bar-track"><div id="barHp" class="bar-fill bar-hp"></div></div>
+          <div class="bar-track"><div id="barMp" class="bar-fill bar-mp"></div></div>
+          <div class="bar-track"><div id="barRage" class="bar-fill bar-rage"></div></div>
+        </div>
+      </div>
+      <div id="p2Hud" class="player-hud p2">
+        <img id="hudAvatarP2" class="hud-avatar" style="border-color:#8ce99a;" alt="P2">
+        <div class="hud-bars">
+          <div class="hud-name-row" style="color:#8ce99a;">
+            <span id="hudHeroNameP2">P2 隊友</span>
+            <span id="hudHpTextP2">1000/1000</span>
+          </div>
+          <div class="bar-track"><div id="barHpP2" class="bar-fill bar-hp"></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="stage-banner">
+      <div id="hudStageTitle" style="color:var(--gold);">第 1 關｜熔火之心</div>
+      <div id="hudWaveInfo" style="font-size:11px;color:var(--muted);">區域 1/8｜餘敵 0｜軍功 +0</div>
+    </div>
+    <div class="hud-actions">
+      <button id="btnStance" class="btn btn-sm" title="切換戰鬥姿態 (Q)">⚔️ 狂暴</button>
+      <button id="btnTaunt" class="btn btn-sm" title="戰吼續連擊 (T)">📢</button>
+      <button id="btnFullscreenBattle" class="btn btn-sm" title="全螢幕">⛶</button>
+      <button id="btnBgmNextBattle" class="btn btn-sm">🎵</button>
+      <button id="btnMuteBattle" class="btn btn-sm">🔊</button>
+      <button id="btnPause" class="btn btn-sm">⏸</button>
+    </div>
+  </div>
+
+  <div id="bossHud" class="boss-hud">
+    <div class="boss-hud-head">
+      <span><span id="bossName">炎魔拉格納羅斯</span><span id="bossBarsBadge" class="boss-bars-badge">×3</span></span>
+      <span id="bossHpText">11280 / 11280</span>
+    </div>
+    <div class="boss-hp-track"><div id="bossHpUnder" class="boss-hp-under"></div><div id="bossHpFill" class="boss-hp-fill"></div></div>
+    <div class="boss-armor-track"><div id="bossArmorFill" class="boss-armor-fill"></div></div>
+  </div>
+
+  <div id="comboWrap">
+    <div id="comboRank">S</div>
+    <div id="comboCount">25 HIT!</div>
+  </div>
+
+  <div id="statusPills">
+    <div id="coopScaleBadge" class="status-pill">👥 雙人團本：3.5× 難度倍增</div>
+    <div id="affixBadge" class="status-pill">🌀 詞綴：強韌</div>
+    <div id="legendaryBadge" class="status-pill">👑 橘武覺醒：12.0s</div>
+    <div id="feverBadge" class="status-pill">🔥 嗜血狂熱：10.0s</div>
+    <div id="bountyBadge" class="status-pill">🎯 懸賞領主限時：20.0s</div>
+    <div id="questBadge" class="status-pill" style="background:rgba(45,140,210,0.3);border:1px solid #74c0fc;color:#d0ebff;">📜 懸賞任務</div>
+    <div id="bannerBadge" class="status-pill" style="background:rgba(245,204,108,0.28);border:1px solid #ffe066;color:#fff3bf;">🚩 戰旗光環生效中</div>
+    <div id="prepLoadoutBadge" class="status-pill">🎒 整備強化生效中</div>
+  </div>
+
+  <div id="goArrow">GO! ➔</div>
+</div>
+
+<!-- TOUCH CONTROLS -->
+<div id="touchControls">
+  <div id="joyZone"><div id="joyKnob"></div></div>
+  <div class="action-pad">
+    <button id="btnWep1" class="pad-btn">⚔️<span id="lblWep1" style="font-size:9px;">主武 J</span></button>
+    <button id="btnWep2" class="pad-btn">✨<span id="lblWep2" style="font-size:9px;">次武 K</span><span id="cdWep2" class="cd-overlay"></span></button>
+    <button id="btnWep3" class="pad-btn">💥<span id="lblWep3" style="font-size:9px;">重招 O</span><span id="cdWep3" class="cd-overlay"></span></button>
+    <button id="btnWep4" class="pad-btn">🔥<span id="lblWep4" style="font-size:9px;">大絕 U</span><span id="cdWep4" class="cd-overlay"></span></button>
+    <button id="btnDodge" class="pad-btn">💨<span style="font-size:9px;">閃避 L</span></button>
+    <button id="btnGuard" class="pad-btn">🛡️<span style="font-size:9px;">彈反 H</span></button>
+    <button id="btnAlly" class="pad-btn">🤝<span style="font-size:9px;">援護 I</span><span id="cdAlly" class="cd-overlay"></span></button>
+  </div>
+</div>
+
+<!-- SHARE / FULLSCREEN GUIDE MODAL -->
+<div id="shareModal" class="modal-backdrop">
+  <div class="modal-box" style="max-width:560px;">
+    <div class="modal-title">📤 如何用 LINE 分享給朋友＋滿版全螢幕教學</div>
+    <div class="share-step-box">
+      <b>❓ 為什麼 LINE 不能直接傳 .html 檔給朋友玩？</b><br>
+      LINE 會把 .html 視為純文件附件，點開只會看到程式碼或空白；且 LINE 內建瀏覽器會封鎖<b>全螢幕 API</b> 與<b>雙機 WebRTC 連線</b>。<br><br>
+      <b>✅ 正確分享方式（推薦 2 招）：</b><br>
+      1. <b>GitHub Pages / Netlify Drop</b>：把此遊戲檔改名為 <code>index.html</code> 上傳取得免費 HTTPS 網址。<br>
+      2. <b>LINE 分享神技</b>：在網址最後加上 <code>?openExternalBrowser=1</code> 再貼到 LINE！朋友點擊就會<b>自動跳轉 Chrome / Safari</b> 開啟。<br><br>
+      <b>📱 手機全螢幕技巧：</b><br>
+      • <b>Android Chrome</b>：直接點右上角「⛶ 全螢幕」按鈕即可滿版橫屏。<br>
+      • <b>iPhone Safari</b>：點下方「分享 ⬆️ → 加入主畫面」，從桌面圖示開啟即為 100% 滿版全螢幕！
+    </div>
+    <div style="display:flex;justify-content:center;gap:10px;margin-top:8px;">
+      <button id="btnCopyShareUrl" class="btn btn-sm btn-primary">📋 複製 LINE 外部瀏覽器連結</button>
+      <button id="btnCloseShareModal" class="btn btn-sm">關閉</button>
+    </div>
+  </div>
+</div>
+
+<!-- ROGUELIKE 3-CHOICE MODAL -->
+<div id="rogueModal" class="modal-backdrop">
+  <div class="modal-box">
+    <div id="rogueTitle" class="modal-title">🏆 團本通關！選擇一項戰術強化</div>
+    <div id="rogueSub" style="text-align:center;font-size:12px;color:var(--muted);">請先點擊下方卡片預覽效果，再按下「確認裝備」以免誤觸</div>
+    <div id="rogueCards" class="rogue-cards"></div>
+    <div style="display:flex;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:4px;">
+      <button id="btnRogueConfirm" class="btn btn-primary" disabled style="padding:10px 22px;font-size:14px;">✅ 確認裝備 → 進入軍需整備營地</button>
+      <button id="btnRogueSkipPrep" class="btn" style="padding:10px 16px;font-size:13px;">🏕️ 直接進入整備營地</button>
+    </div>
+  </div>
+</div>
+
+<!-- GOBLIN MERCHANT MODAL (v1.4) -->
+<div id="merchantModal" class="modal-backdrop">
+  <div class="modal-box">
+    <div class="modal-title">💰 地精黑市商人！花費軍功補給（剩餘：<span id="merchantHonor">0</span>）</div>
+    <div style="text-align:center;font-size:12px;color:var(--muted);">點選商品預覽後按「確認購買」，或直接免費跳過繼續推進</div>
+    <div id="merchantCards" class="rogue-cards"></div>
+    <div style="display:flex;justify-content:center;gap:10px;margin-top:4px;">
+      <button id="btnMerchantBuy" class="btn btn-primary" disabled>✅ 確認購買並繼續</button>
+      <button id="btnMerchantSkip" class="btn">⏭️ 免費跳過</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- INTER-STAGE PREP CAMP MODAL (v1.5) -->
+<div id="prepModal" class="modal-backdrop">
+  <div class="prep-box">
+    <div class="prep-header">
+      <div>
+        <div style="font-size:18px;font-weight:900;color:var(--gold);">🏕️ 艾澤拉斯軍需整備營地</div>
+        <div id="prepNextInfo" style="font-size:12px;color:var(--muted);">下一關預告：第 2 關・奧妮克希亞巢穴</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="prep-gold-pill">🪙 團本金幣：<span id="prepGoldText">0</span> G</div>
+        <div id="prepHpInfo" style="font-size:12px;font-weight:800;color:#69db7c;">❤️ 生命 100%</div>
+      </div>
+    </div>
+
+    <div>
+      <div class="prep-section-title">🗡️ 傳說武器庫（花費關內金幣購買，下一關開場立即覺醒＋整關強化）</div>
+      <div id="shopWeapons" class="shop-grid"></div>
+    </div>
+
+    <div>
+      <div class="prep-section-title">✨ 戰術技能捲軸與即時補給（專供下一關使用）</div>
+      <div id="shopSkills" class="shop-grid"></div>
+    </div>
+
+    <div>
+      <div class="prep-section-title">🔄 營地換將（免費切換下一關出戰英雄）</div>
+      <div id="prepHeroStrip" class="prep-hero-strip"></div>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid rgba(200,155,60,0.35);">
+      <div id="prepBoughtSummary" style="font-size:12px;color:#a5d8ff;font-weight:700;">尚未購買下一關專屬裝備</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button id="btnPrepToLobby" class="btn" style="padding:10px 16px;font-size:13px;">🏰 返回主大廳（升級永久軍功）</button>
+        <button id="btnPrepLaunch" class="btn btn-primary" style="padding:10px 24px;font-size:15px;">⚔️ 整備完畢・進入下一關</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- PAUSE / DPS METER / QA MODAL -->
+<div id="pauseModal" class="modal-backdrop">
+  <div class="modal-box" style="width:min(500px, 92vw);">
+    <div class="modal-title">⏸ 戰鬥暫停・DPS 統計與驗收捷徑</div>
+    <div id="pauseDpsBox" style="font-size:12px;background:rgba(255,255,255,0.06);padding:8px 10px;border-radius:8px;color:var(--gold);text-align:center;"></div>
+    <div style="font-size:11px;color:var(--muted);text-align:center;">鍵盤：WASD移動｜J 普攻(長按蓄力)｜K 戰技｜H 彈反｜L/空白 閃避｜U 無雙｜I 援護｜Q 姿態｜T 戰吼</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <button id="btnResume" class="btn btn-primary">▶ 繼續戰鬥</button>
+      <button id="btnPauseUnstuck" class="btn">🔓 防卡關拉回場內</button>
+      <button id="btnPauseBoss" class="btn">⚡ 滿怒直達本關魔王</button>
+      <button id="btnPauseNext" class="btn">⏭️ 快速跳至下一關</button>
+      <button id="btnPauseGod" class="btn">🛡️ 切換無敵測試</button>
+      <button id="btnPauseHeal" class="btn">🍖 補滿血魔與無雙</button>
+      <button id="btnBackLobby" class="btn btn-danger" style="grid-column:span 2;">🏰 返回整備大廳</button>
+    </div>
+  </div>
+</div>
+
+<!-- RESULT MODAL -->
+<div id="resultModal" class="modal-backdrop">
+  <div class="modal-box" style="width:min(500px, 92vw);text-align:center;">
+    <div id="resultTitle" class="modal-title">勝利凱旋！</div>
+    <div id="resultStats" style="font-size:13px;line-height:1.8;color:var(--text);"></div>
+    <div style="display:flex;justify-content:center;gap:10px;margin-top:6px;">
+      <button id="btnRetryStage" class="btn btn-primary">🔄 再次挑戰</button>
+      <button id="btnResultLobby" class="btn">🏰 返回大廳升級軍功</button>
+    </div>
+  </div>
+</div>
+
+<!-- v2.0 LINE ?room=XXXX INVITE MODAL -->
+<div id="roomInviteModal" class="modal-backdrop">
+  <div class="modal-box" style="max-width:440px;text-align:center;">
+    <div id="inviteModalTitle" class="modal-title">📡 偵測到隊友邀請房號</div>
+    <div style="font-size:13px;color:var(--text);">隊友邀請你一起挑戰艾澤拉斯雙人團本 (3.5×)</div>
+    <div id="inviteModalRoomCode" class="invite-room-badge">----</div>
+    <div style="font-size:11px;color:var(--muted);">點擊下方按鈕即可透過 PeerJS 一鍵直連加入房間</div>
+    <div style="display:flex;justify-content:center;gap:10px;margin-top:8px;flex-wrap:wrap;">
+      <button id="btnInviteOneClickJoin" class="btn btn-primary" style="padding:10px 22px;font-size:14px;">🚀 一鍵直連加入房間</button>
+      <button id="btnInviteModalClose" class="btn btn-sm">稍後再連</button>
+    </div>
+  </div>
+</div>
+
+<script src="js/config.js"></script>
+<script src="js/assets_loader.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/net.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
